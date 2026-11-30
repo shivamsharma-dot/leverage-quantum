@@ -1478,3 +1478,9 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 
 - Posted from Quantum (Send to Slack, Combined, 6 messages) at 13:59 IST, as on 29 Nov. Checked before posting: sheet = Slack on every cell, reconciliation 0. Finance's 28-29 Nov P&L marketing landed during the check and is included.
 - One senior manager's own November sale stays in the Difference block for now (owner). Details in How It Works (live).
+
+## 86. 30 Nov 2026: Revenue Adjustments gets an SR column
+
+- New column 'Revenue Adjustments'!J4:J30: SR revenue for each listed coach email, from the SR Deposits tab (no product cost). Before this, a coach who is not in Team Mapping had their AC/VAS counted but any SR deposit was lost (open since 14 Nov).
+- 'EBITDA - November' team tables A18 / A51 / A74 / A87 add it to SR and total revenue; reconciliation C153 and note line A3 include it. October workbook unchanged.
+- Checked: reconciliation 0 on November and Combined, senior manager SR = team SR, Quantum reads the new numbers. How It Works (live) row 169.
