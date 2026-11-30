@@ -1473,3 +1473,8 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Posted from Quantum (Send to Slack, Combined, 6 messages) at 11:40 IST, as on 27 Nov. Checked before posting: every manager and senior manager row matched the sheet, reconciliation 0. Marketing included the 27 Nov PM spend that reached the sheet between the check and the post (recon still 0).
 - Finance P&L 27 Nov row was incomplete (AC, VAS, product cost blank). It only feeds marketing here, which was filled.
 - HR exits list (27 Nov) has two people still counted in November; not changed until their managers ask.
+
+## 85. 30 Nov 2026: Combined report posted to #b2c-extension
+
+- Posted from Quantum (Send to Slack, Combined, 6 messages) at 13:59 IST, as on 29 Nov. Checked before posting: sheet = Slack on every cell, reconciliation 0. Finance's 28-29 Nov P&L marketing landed during the check and is included.
+- One senior manager's own November sale stays in the Difference block for now (owner). Details in How It Works (live).
