@@ -1484,3 +1484,9 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - New column 'Revenue Adjustments'!J4:J30: SR revenue for each listed coach email, from the SR Deposits tab (no product cost). Before this, a coach who is not in Team Mapping had their AC/VAS counted but any SR deposit was lost (open since 14 Nov).
 - 'EBITDA - November' team tables A18 / A51 / A74 / A87 add it to SR and total revenue; reconciliation C153 and note line A3 include it. October workbook unchanged.
 - Checked: reconciliation 0 on November and Combined, senior manager SR = team SR, Quantum reads the new numbers. How It Works (live) row 169.
+
+## 87. 1 Dec 2026: November pinned after the month rollover
+
+- On 1 Dec the blank report month ('EBITDA - November'!S1) made the live sheet read December: CIB Import #REF!, marketing 0, SR Deposits empty.
+- Owner OK: S1 = 2026-11. SR Deposits query (data source SRRev.C1) params line set to November dates (it uses CURRENT_DATE, not S18); data source and extract refreshed.
+- Checked: November and Combined back (as on 30 Nov, pro rata 30/30), reconciliation 0, sheet = Slack on every cell. For December, clear S1 and put the LIVE params line back. How It Works (live) row 170.
