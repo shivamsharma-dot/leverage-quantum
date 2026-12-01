@@ -292,9 +292,51 @@ function sheetColumns(header, opts = {}) {
   return cols.filter(c => c.kind === 'name').concat(cols.filter(c => c.kind === 'muted'), cols.filter(c => c.kind === 'num'), cols.filter(c => c.kind === 'ebitda'))
 }
 
+
+// Combined view: add each month's revenue / cost / EBITDA beside the combined figures. The latest month comes from its
+// own tab (matched by row name); the earlier month is Combined minus latest, so the October moves stay included.
+const shortMonth = l => norm(l).slice(0, 3)
+function withMonthColumns(header, rows, latestFor, latestHeader, prevLabel, lastLabel) {
+  const h = header.map(x => norm(x).toLowerCase())
+  const lh = (latestHeader || []).map(x => norm(x).toLowerCase())
+  const iRev = h.indexOf('total revenue'), iCost = h.indexOf('total cost')
+  const iLastE = h.indexOf('ebitda ' + norm(lastLabel).toLowerCase()), iComb = h.indexOf('ebitda combined')
+  const lRev = lh.indexOf('total revenue'), lCost = lh.indexOf('total cost'), lE = lh.indexOf('ebitda')
+  if (iRev < 0 || iCost < 0 || iLastE < 0 || iComb < 0 || lRev < 0 || lCost < 0) return null
+  const keep = header.map((_, i) => i).filter(i => i !== iLastE && i !== iComb)
+  const p = shortMonth(prevLabel), l = shortMonth(lastLabel)
+  const head = keep.map(i => header[i]).concat([p + ' revenue', p + ' cost', l + ' revenue', l + ' cost', 'EBITDA ' + prevLabel, 'EBITDA ' + lastLabel, 'EBITDA Combined'])
+  const num = v => (isNum(v) ? v : 0)
+  const map = r => {
+    if (!r) return r
+    const L = latestFor(r)
+    const lastRev = L ? num(L[lRev]) : 0, lastCost = L ? num(L[lCost]) : 0
+    const lastE = isNum(r[iLastE]) ? r[iLastE] : L && lE >= 0 ? num(L[lE]) : 0
+    return keep.map(i => r[i]).concat([num(r[iRev]) - lastRev, num(r[iCost]) - lastCost, lastRev, lastCost, num(r[iComb]) - lastE, lastE, r[iComb]])
+  }
+  return { header: head, rows: rows.map(map), map }
+}
+const byName = rows => { const m = new Map(); (rows || []).forEach(r => m.set(norm(r[0]).toLowerCase(), r)); return r => m.get(norm(r[0]).toLowerCase()) || null }
+
 // ---------- Team report view ----------
 function ReportView({ data, error, month }) {
   const sheet = data.sheet || {}
+  const latest = month === 'combined' ? data.latestSheet : null
+  const monthList = (data.months || DEFAULT_MONTHS).filter(m => m.key !== 'combined')
+  const lastLabel = latest ? latest.label : ''
+  const prevLabel = monthList.length > 1 ? monthList[monthList.length - 2].label : ''
+  // table(header, rows, latestRows, latestHeader, totalRow, latestTotalRow) -> what DataTable draws
+  const table = (header, rows, latestRows, latestHeader, totalRow, latestTotalRow) => {
+    if (latest && prevLabel && latestHeader) {
+      const find = byName(latestRows)
+      const aug = withMonthColumns(header, rows, find, latestHeader, prevLabel, lastLabel)
+      if (aug) {
+        const tot = totalRow ? withMonthColumns(header, [totalRow], () => latestTotalRow || null, latestHeader, prevLabel, lastLabel) : null
+        return { header: aug.header, rows: aug.rows, total: tot ? tot.rows[0] : null }
+      }
+    }
+    return { header, rows, total: totalRow || null }
+  }
   const refs = useRef({})
   const sections = []
   const add = (key, label) => { sections.push({ key, label }); return el => { refs.current[key] = el } }
@@ -310,8 +352,9 @@ function ReportView({ data, error, month }) {
   const kpis = consTotal ? [
     { label: 'Total revenue', value: fmtShort(consTotal[col('total revenue')]) },
     { label: 'Total cost', value: fmtShort(consTotal[col('total cost')]) },
+    ...(latest && prevLabel && eIdx.length === 2 ? [{ label: 'EBITDA ' + prevLabel, value: fmtShort(consTotal[eIdx[1]] - consTotal[eIdx[0]]) }] : []),
     ...eIdx.map(i => ({ label: norm(cons.header[i]), value: fmtShort(consTotal[i]) })),
-    { label: 'Managers in profit', value: totals.managers ? totals.profit + ' of ' + totals.managers : '-' },
+    { label: 'In profit', value: totals.managers ? totals.profit + ' of ' + totals.managers : '-' },
   ] : []
 
   const teams = (sheet.teams || []).filter(t => t.rows && t.rows.length)
@@ -324,22 +367,38 @@ function ReportView({ data, error, month }) {
     <>
       {cons && (
         <Section ref={add('teams', 'Teams')} title="Team-wise view" meta={cons.rows.length - (consTotal ? 1 : 0) + ' teams'}>
-          <DataTable columns={sheetColumns(cons.header)} rows={cons.rows.filter(r => r !== consTotal)} bottomRows={consTotal ? [{ cells: consTotal, label: 'Total' }] : []} />
+          {(() => {
+            const lc = latest && latest.consolidated
+            const t = table(cons.header, cons.rows.filter(r => r !== consTotal), lc && lc.rows, lc && lc.header, consTotal, lc && lc.rows.find(r => /^total$/i.test(norm(r[0]))))
+            return <DataTable columns={sheetColumns(t.header)} rows={t.rows} bottomRows={t.total ? [{ cells: t.total, label: 'Total' }] : []} />
+          })()}
         </Section>
       )}
       {sm && (
         <Section ref={add('sm', 'Senior managers')} title={sm.title} meta={sm.rows.length + ' senior managers'}>
-          <DataTable sortable columns={sheetColumns(sm.header)} rows={sm.rows} bottomRows={[{ cells: sm.titleRow.map((v, i) => (norm(sm.header[i]).toLowerCase() === 'managers' ? '' : v)), label: 'Total' }]} />
+          {(() => {
+            const ls = latest && latest.seniorManagers
+            const t = table(sm.header, sm.rows, ls && ls.rows, ls && ls.header, sm.titleRow.map((v, i) => (norm(sm.header[i]).toLowerCase() === 'managers' ? '' : v)), ls && ls.titleRow)
+            return <DataTable sortable columns={sheetColumns(t.header)} rows={t.rows} bottomRows={t.total ? [{ cells: t.total, label: 'Total' }] : []} />
+          })()}
         </Section>
       )}
       {teams.map(t => (
         <Section key={t.key} ref={add('team_' + t.key, t.key)} title={t.title} meta={t.rows.length + (t.rows.length === 1 ? ' manager' : ' managers')}>
-          <DataTable sortable columns={sheetColumns(t.header)} rows={t.rows} bottomRows={t.titleRow && t.titleRow.length ? [{ cells: t.titleRow, label: 'Total' }] : []} />
+          {(() => {
+            const lt = latest && (latest.teams || []).find(x => x.key === t.key)
+            const tb = table(t.header, t.rows, lt && lt.rows, lt && lt.header, t.titleRow && t.titleRow.length ? t.titleRow : null, lt && lt.titleRow)
+            return <DataTable sortable columns={sheetColumns(tb.header)} rows={tb.rows} bottomRows={tb.total ? [{ cells: tb.total, label: 'Total' }] : []} />
+          })()}
         </Section>
       ))}
       {sheet.difference && sheet.difference.rows.length > 0 && (
         <Section ref={add('diff', 'Not in a team')} title={sheet.difference.title} meta={sheet.difference.rows.length + (sheet.difference.rows.length === 1 ? ' person' : ' people')}>
-          <DataTable columns={sheetColumns(sheet.difference.header)} rows={sheet.difference.rows} />
+          {(() => {
+            const ld = latest && latest.difference
+            const t = table(sheet.difference.header, sheet.difference.rows, ld && ld.rows, ld && ld.header, null, null)
+            return <DataTable columns={sheetColumns(t.header)} rows={t.rows} />
+          })()}
         </Section>
       )}
       {recon && (
@@ -362,7 +421,7 @@ function ReportView({ data, error, month }) {
       )}
       {kpis.length > 0 && (
         <div className="lq-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(' + kpis.length + ', minmax(0, 1fr))', gap: 12 }}>
-          {kpis.map(k => <KPICard key={k.label} label={k.label} value={k.value} sub={k.label === 'Managers in profit' ? 'EBITDA above zero' : (data.dateLabel ? 'As on ' + data.dateLabel : undefined)} />)}
+          {kpis.map(k => <KPICard key={k.label} label={k.label} value={k.value} sub={k.label === 'In profit' ? 'EBITDA above zero' : (data.dateLabel ? 'As on ' + data.dateLabel : undefined)} />)}
         </div>
       )}
       {summary.length > 0 && <div style={{ fontSize: 12.5, color: C.muted, lineHeight: 1.55, maxWidth: 1100 }}>{summary.join(' ')}</div>}
