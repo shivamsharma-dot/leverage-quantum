@@ -3325,8 +3325,13 @@ async function handleEbitdaManagerView(req, res) {
       const smLast = extractSeniorManagers(combinedGrid, last.label)
       const beSm = new Map()
       if (smLast) smLast.parsed.rows.forEach(r => beSm.set(r.name, breakEvenNeed(r, daysDone, daysInMonth)))
+      // "Nov rev" / "Nov cost" columns before "EBITDA Nov": the latest month's own revenue and cost per row.
+      const nfTeam = new Map()
+      last.parsed.teams.forEach(t => t.rows.forEach(r => nfTeam.set(t.key + '|' + r.name, { rev: r.rev, cost: r.cost })))
+      const nfSm = new Map()
+      if (smLast) smLast.parsed.rows.forEach(r => nfSm.set(r.name, { rev: r.rev, cost: r.cost }))
       report = buildEbitdaReport(combinedParsed, {
-        dateLabel, proRata, seniorManagers: sm && sm.parsed, breakEven: { team: beTeam, sm: beSm },
+        dateLabel, proRata, seniorManagers: sm && sm.parsed, breakEven: { team: beTeam, sm: beSm }, novFigures: { team: nfTeam, sm: nfSm },
         headerTitle: 'Overall EBITDA, ' + names + ' (as on ' + dateLabel + ')',
         noteText: 'AC, SR, VAS and Offline only. ' + loaded.map(l => l.label).join(' plus ') + ' added together; the latest month is month to date, as on ' + dateLabel + '. Managers who have left are shown under the manager their people went to. Team shows the latest month headcount. Sorted by EBITDA, highest first. A picture of each table is in its thread.',
       })
