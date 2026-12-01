@@ -1569,3 +1569,8 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Layout: tab bar for the three views, month chips only on the Team report, view and month kept in the URL.
 - Speed: the page now reads the tables without the Slack pictures; Send to Slack re-reads the sheet with pictures right before the preview opens, so a send always uses the latest read.
 - Tested on a local copy of the page with today's sheet data (all views, scroll, filters, sort, CSV, phone width), then deployed and re-checked live.
+
+## 99. 1 Dec 2026: a senior manager's own sale counted under the VAS team (owner)
+
+- The one person left in the "not in a manager's team" block (a senior manager with Reporting To NA) had his own November VAS sale there. Owner: count it under the VAS team's manager, the only VAS team and the manager under his line (same rule as the October sales moved for another senior manager). Revenue Adjustments row 14, revenue only, in the live and November workbooks; notes in K14 and Team Mapping AG.
+- The block is now empty; November total unchanged; reconciliation 0 in both workbooks. How It Works (live) row 189.
