@@ -1528,3 +1528,10 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Standing rule: every leaver / NA / move / Revenue Adjustment change also updates that person's note.
 - Checks: October 0, November 0. Team totals by Manager now group people under their real manager, so a team total here can differ from the report for teams with leavers (the report keeps those in Difference). How It Works (live) row 179.
 - Follow-up (owner): column D "Status (now)": Active / Active (senior manager) / Active (not in team count) / Not active. Count of "Active" per manager = the report's November team size (all 43 checked, 254 total). How It Works (live) row 180.
+
+## 93. 1 Dec 2026: per-month teams in Person EBITDA, new Manager EBITDA tab, Team Finder removed
+
+- Person EBITDA: Team (Oct) / Team (Nov) / Team (Dec) column at the start of each month block = who the person reported to that month. Revenue Adjustments rows show "<manager> (Rev. Adj.)"; the October workbook's "counted under" rule shows "<manager> (counted under)". These add to the team's EBITDA, not its size. Size per month = count of the manager's name (October 252, November 254).
+- New tab **Manager EBITDA** (managers only): each month's team size, SR / AC / VAS, revenue, cost, EBITDA, plus Combined. Senior managers' own rows count in their own team; Combined applies the Combined tab's "October moves" table. Checked against the report: every October, November and Combined team matches; checks 0.
+- Deleted Team Finder and its hidden helper (Explain helper); nothing else read them.
+- How It Works (live) rows 181-182.
