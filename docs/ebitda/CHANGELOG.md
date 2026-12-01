@@ -1527,3 +1527,4 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Note column: typed note first (new `'Team Mapping'!AG` for people, new `'Revenue Adjustments'!K` for adjustment rows), else "Left <DOE>", "Senior manager (own row)", "Reporting To NA" or "Moved from <October manager>". Short notes filled for the known leavers and every current adjustment row.
 - Standing rule: every leaver / NA / move / Revenue Adjustment change also updates that person's note.
 - Checks: October 0, November 0. Team totals by Manager now group people under their real manager, so a team total here can differ from the report for teams with leavers (the report keeps those in Difference). How It Works (live) row 179.
+- Follow-up (owner): column D "Status (now)": Active / Active (senior manager) / Active (not in team count) / Not active. Count of "Active" per manager = the report's November team size (all 43 checked, 254 total). How It Works (live) row 180.
