@@ -1535,3 +1535,8 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - New tab **Manager EBITDA** (managers only): each month's team size, SR / AC / VAS, revenue, cost, EBITDA, plus Combined. Senior managers' own rows count in their own team; Combined applies the Combined tab's "October moves" table. Checked against the report: every October, November and Combined team matches; checks 0.
 - Deleted Team Finder and its hidden helper (Explain helper); nothing else read them.
 - How It Works (live) rows 181-182.
+
+## 94. 1 Dec 2026: a blank-category VAS coach counted in, revenue only
+
+- Owner reversed the 20 Nov decision (section 65): Revenue Adjustments row 13 under her VAS manager, revenue only (no salary or other cost, team size unchanged), in the live and November workbooks. Note in column K.
+- Same day: Finance filled 30 Nov in the P&L, so November marketing rose. Reconciliation 0 in both workbooks; Person and Manager EBITDA checks 0. How It Works (live) row 183.
