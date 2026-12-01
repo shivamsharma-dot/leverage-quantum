@@ -1580,3 +1580,9 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Manager EBITDA page, Team report, Combined: every table (teams, senior managers, each team, difference) now has Oct revenue, Oct cost, Nov revenue, Nov cost and EBITDA October next to EBITDA November and EBITDA Combined (all three EBITDA columns pinned right). KPI strip adds EBITDA October.
 - November comes from its own tab (matched by row name; API sends `latestSheet` with the Combined view); October = Combined minus November, so the October moves stay included. October / November single views unchanged.
 - Tested locally (every row: revenue minus cost equals EBITDA for both months; totals equal the month tabs), then deployed and re-checked live.
+
+## 101. 1 Dec 2026: click a manager to see the coaches; resizable columns
+
+- Manager EBITDA page: clicking a manager (Manager EBITDA view, and the AC / SR / VAS / Offline tables of the Team report) or a senior manager (Team report) opens a pop-up with that team's people from the Person EBITDA tab, month by month. A person shows only the months they were in the team ("(Rev. Adj.)" and "(counted under)" rows included); Combined = those months added; a line confirms the pop-up's October and November EBITDA equal the manager row. Senior managers show all their managers' people (list from the Combined tab's "Managers" column, now read through column P).
+- Every non-pinned column can be resized: drag the right edge of its header, double-click to fit the longest text (e.g. the Note column). Repeated month band labels removed.
+- Tested locally on the real data, then deployed and checked live.
