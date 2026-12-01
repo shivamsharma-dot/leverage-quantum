@@ -1502,3 +1502,8 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - "Manager and SM-level EBITDA - November" (ID `1P7iawHCsJWO3cXkwadEiP4KnVSbNybHXQjjV34xrjN8`), a copy of the live workbook, same as the October copy on 3 Nov. Keeps S1 = 2026-11 and the November SR query; Allow access given for its October and CIB links.
 - Checked: its November total row equals the live workbook's, reconciliation 0, its Combined reads October.
 - Live workbook not yet switched to December. Next: Finance's "Dec Live 2026" CIB tab, then switch the live sheet (S1 blank, SR query live line, tab "EBITDA - December", an "EBITDA - November" tab reading the November copy, Combined Oct + Nov + Dec) together with the Quantum change (December in the picker, November view from the copy).
+
+## 90. 1 Dec 2026: workbooks renamed, month first
+
+- `OCT 2026 · Manager EBITDA (final)` (ID `19jiItg-r5iveLGPjtZrZsIUI4OvQIK03A4PLNLUfZik`), `NOV 2026 · Manager EBITDA` (ID `1P7iawHCsJWO3cXkwadEiP4KnVSbNybHXQjjV34xrjN8`), `LIVE · Manager EBITDA (current month)` (ID `1TVEjyPeKq7BN2B3hdgwm5xUV9lykknY8DuJkhjuWles`).
+- Links and Quantum use IDs, so nothing else changed; Quantum October / November / Combined re-checked, reconciliation 0.
