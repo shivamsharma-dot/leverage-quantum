@@ -1546,3 +1546,4 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Owner: a manager reports to another manager, so his whole team is merged into hers. Team Mapping Reporting To changed for him and his team (notes in AG), people-cost rows merged in Mapping +People Costs, his Revenue Adjustments row now counted under her. Same in the November workbook.
 - Combined: two new rows in the October moves table move his October row to her (Net still 0). The October tab and October report are not changed.
 - Totals unchanged; reconciliation 0; Person and Manager EBITDA checks 0; Quantum Combined shows one team. How It Works (live) row 184.
+- Follow-up (owner): a second manager also reports to her; his team merged in the same way (Team Mapping, people-cost rows, both workbooks). He had no October team, so no October move. Totals unchanged; reconciliation 0; checks 0. How It Works (live) row 185.
