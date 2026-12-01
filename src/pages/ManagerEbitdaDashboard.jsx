@@ -18,7 +18,7 @@ import { getSession, setSession } from '../lib/sessionLoad'
 //   - Manager EBITDA / Person EBITDA: the workbook tabs of the same names, as they are.
 // The sheet is the single source; this page keeps no copy beyond a per-tab session cache for instant revisits.
 
-const CACHE_KEY = 'lq_manager_ebitda_v5'
+const CACHE_KEY = 'lq_manager_ebitda_v6'
 const cacheKey = month => CACHE_KEY + '_' + month
 // Newest version on top; EB1 is kept exactly as it was sent up to 30 Nov.
 const REPORT_VERSIONS = [EBITDA_MANAGER_VERSION_V2].concat(EBITDA_MANAGER_VERSIONS)
@@ -571,6 +571,9 @@ export default function ManagerEbitdaDashboard() {
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState(null)
   const [slackOpen, setSlackOpen] = useState(false)
+  const [slackData, setSlackData] = useState(null)
+  const [preparing, setPreparing] = useState(false)
+  const [slackErr, setSlackErr] = useState(null)
   const [tabMeta, setTabMeta] = useState({})
   const [reloadToken, setReloadToken] = useState(0)
   const reqId = useRef(0)
@@ -580,7 +583,7 @@ export default function ManagerEbitdaDashboard() {
     const id = ++reqId.current
     if (quiet) setRefreshing(true)
     try {
-      const d = await postView({ month })
+      const d = await postView({ month, pictures: false }) // tables only; pictures are drawn when sending
       if (id !== reqId.current) return null // a newer request (another month) owns the screen
       setData(d); setError(null); setSession(cacheKey(month), d)
       return d
@@ -601,7 +604,19 @@ export default function ManagerEbitdaDashboard() {
 
   const onMeta = useCallback(m => setTabMeta(prev => ({ ...prev, ...m })), [])
 
-  const buildContext = useCallback(() => ({ messages: (data && data.messages) || [], messagesNov: (data && data.messagesNov) || null }), [data])
+  // Send to Slack always re-reads the sheet (with the thread pictures) first, so a send can never use a stale read.
+  const openSlack = async () => {
+    setPreparing(true); setSlackErr(null)
+    try {
+      const d = await postView({ month })
+      setSlackData(d); setData(d); setError(null); setSlackOpen(true) // the page shows this same fresh read
+    } catch (e) {
+      setSlackErr(e.message || String(e))
+    } finally {
+      setPreparing(false)
+    }
+  }
+  const buildContext = useCallback(() => ({ messages: (slackData && slackData.messages) || [], messagesNov: (slackData && slackData.messagesNov) || null }), [slackData])
   const captureFiles = useCallback(async () => ({ pngBase64: null, pixelRatio: null, csv: null }), [])
 
   const isReport = view === 'report'
@@ -625,7 +640,7 @@ export default function ManagerEbitdaDashboard() {
                 {busy ? 'Reading the sheet…' : readAt ? 'Read from sheet at ' + new Date(readAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}
               </span>
               <Button onClick={refresh} disabled={busy} size="sm">{busy ? 'Refreshing' : 'Refresh'}</Button>
-              {isReport && <Button size="sm" variant="secondary" onClick={() => setSlackOpen(true)} disabled={!data} icon={<SlackIcon size={13} />}>Send to Slack</Button>}
+              {isReport && <Button size="sm" variant="secondary" onClick={openSlack} disabled={!data || preparing} icon={<SlackIcon size={13} />}>{preparing ? 'Preparing…' : 'Send to Slack'}</Button>}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginTop: 6 }}>
@@ -648,8 +663,13 @@ export default function ManagerEbitdaDashboard() {
           captureFiles={captureFiles}
           dashboardId="ceo_b2c_manager_ebitda"
           filename="manager-ebitda"
-          rowCount={(data && data.totals && data.totals.managers) || 0}
+          rowCount={(slackData && slackData.totals && slackData.totals.managers) || 0}
         />
+        {slackErr && (
+          <div style={{ margin: '10px 20px 0', padding: '8px 12px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12 }}>
+            {'Could not prepare the Slack report (' + slackErr + '). Nothing was sent.'}
+          </div>
+        )}
 
         {isReport ? (
           <div style={{ flex: 1, overflow: 'auto', padding: 20 }}>

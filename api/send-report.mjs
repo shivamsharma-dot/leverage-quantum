@@ -3358,6 +3358,10 @@ async function handleEbitdaManagerView(req, res) {
       sheetOut = extractEbitdaViewSections(combinedGrid)
     }
     if (sm) sheetOut = { ...sheetOut, seniorManagers: sm.section }
+    // pictures: false (the page's own read) skips drawing the thread pictures, which are only needed to send to
+    // Slack; the page asks again with pictures when Send to Slack is pressed.
+    const withPictures = !(req.body && req.body.pictures === false)
+    const mat = msgs => (withPictures ? materialiseMessages(msgs) : msgs.map(m => ({ text: m.text, blocks: m.blocks })))
     res.setHeader('Cache-Control', 'no-store')
     return res.status(200).json({
       ok: true,
@@ -3367,9 +3371,9 @@ async function handleEbitdaManagerView(req, res) {
       dateLabel, proRata,
       totals: report.totals,
       sheet: sheetOut,
-      messages: materialiseMessages(report.messages),
+      messages: mat(report.messages),
       // EB2 (Combined only): same report plus Nov rev / Nov cost. Single-month views have no EB2 difference.
-      messagesNov: reportNov ? materialiseMessages(reportNov.messages) : undefined,
+      messagesNov: reportNov ? mat(reportNov.messages) : undefined,
     })
   } catch (e) {
     return res.status(500).json({ error: e.message })
