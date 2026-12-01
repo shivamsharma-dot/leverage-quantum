@@ -1,6 +1,9 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import Sidebar from '../components/Sidebar'
 import Button from '../components/Button'
+import Dropdown from '../components/Dropdown'
+import KPICard from '../components/KPICard'
 import SlackReportPanel from '../components/SlackReportPanel'
 import { SlackIcon } from '../components/icons/BrandIcons'
 import { DashboardSkeleton } from '../components/SkeletonLoader'
@@ -9,380 +12,658 @@ import { EBITDA_MANAGER_VERSIONS } from '../lib/ebitdaManagerReportVersion'
 import { EBITDA_MANAGER_VERSION_V2 } from '../lib/ebitdaManagerReportVersionV2'
 import { getSession, setSession } from '../lib/sessionLoad'
 
-// Manager EBITDA -- the 'EBITDA View' tab of the ops sheet "Manager and SM-level EBITDA", read
-// fresh through the service account (api/send-report.mjs, type=ebitda_manager_view). The page and
-// the Slack report come from the same read, so they can never disagree. The sheet is the single
-// source: this page keeps no copy, and re-reads only on a fresh page load and when Refresh is clicked.
+// Manager EBITDA (B2C). Three views, all read fresh from the ops workbook "Manager and SM-level EBITDA" through the
+// service account (api/send-report.mjs, type=ebitda_manager_view):
+//   - Team report: the 'EBITDA - <month>' / 'EBITDA - Combined' tabs. The Slack report is built from the same read.
+//   - Manager EBITDA / Person EBITDA: the workbook tabs of the same names, as they are.
+// The sheet is the single source; this page keeps no copy beyond a per-tab session cache for instant revisits.
 
 const CACHE_KEY = 'lq_manager_ebitda_v5'
 const cacheKey = month => CACHE_KEY + '_' + month
 // Newest version on top; EB1 is kept exactly as it was sent up to 30 Nov.
 const REPORT_VERSIONS = [EBITDA_MANAGER_VERSION_V2].concat(EBITDA_MANAGER_VERSIONS)
 const DEFAULT_MONTHS = [{ key: 'combined', label: 'Combined' }, { key: 'oct', label: 'October' }, { key: 'nov', label: 'November' }]
+const VIEWS = [
+  { key: 'report', label: 'Team report', hint: 'The report as sent to Slack' },
+  { key: 'manager', label: 'Manager EBITDA', hint: 'Every manager, month by month' },
+  { key: 'person', label: 'Person EBITDA', hint: 'Every person, month by month' },
+]
 
-async function fetchView(month) {
-  const r = await fetch('/api/send-report?type=ebitda_manager_view', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ month }) })
+async function postView(body) {
+  const r = await fetch('/api/send-report?type=ebitda_manager_view', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   const d = await r.json().catch(() => ({}))
-  if (!r.ok || !d.ok) throw new Error(d.error || 'Failed to read the EBITDA View sheet')
+  if (!r.ok || !d.ok) throw new Error(d.error || 'Could not read the sheet')
   return d
 }
 
-// A plain section box; the shared dashboard Card clips tall tables, these must show in full.
-const Card = ({ title, children }) => (
-  <div style={{ background: 'var(--card)', border: '0.5px solid ' + C.border, borderRadius: 12, padding: '14px 16px', boxShadow: '0 1px 4px rgba(15,23,42,0.04)', flexShrink: 0 }}>
-    <div style={{ fontSize: 13, fontWeight: 800, color: C.text, marginBottom: 10 }}>{title}</div>
-    {children}
-  </div>
-)
-
+// ---------- formatting ----------
+const isBlank = v => v === undefined || v === null || v === ''
+const isNum = v => typeof v === 'number' && isFinite(v)
 const fmtNum = v => {
-  if (typeof v !== 'number') return v === undefined || v === null ? '' : String(v)
-  return Math.round(v).toLocaleString('en-IN')
+  if (!isNum(v)) return isBlank(v) ? '' : String(v)
+  const r = Math.round(v)
+  return r === 0 ? '0' : r.toLocaleString('en-IN') // never "-0"
 }
-const isNeg = v => typeof v === 'number' && v < 0
+const fmtShort = v => {
+  if (!isNum(v)) return '-'
+  const a = Math.abs(v), s = v < 0 ? '-' : ''
+  if (a >= 1e7) return s + '₹' + (a / 1e7).toFixed(2) + ' Cr'
+  if (a >= 1e5) return s + '₹' + (a / 1e5).toFixed(1) + ' L'
+  return s + '₹' + Math.round(a).toLocaleString('en-IN')
+}
+const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim()
+const isEbitdaHead = h => /ebitda/i.test(norm(h))
+// Sheet notes point at sheet rows ("the October moves table is at row 160"); meaningless on this page.
+const stripSheetRefs = s => norm(s).replace(/\s*\|\s*hover the title for definitions/gi, '').replace(/\s*\(tab [^)]*\)/gi, '').replace(/[^.]*\b(?:at|in) rows? \d+[^.]*\.\s*/gi, '').replace(/[^.]*\btab itself[^.]*\.\s*/gi, '').trim()
 
-function SheetTable({ header, rows, boldLast, ebitdaCol }) {
-  if (!header || !rows) return null
+// ---------- one table for every view ----------
+// Styles that must apply to many cells (hover, sticky shadows) live in one injected stylesheet.
+const TABLE_CSS = `
+.ebt { position: relative; }
+.ebt table { border-collapse: separate; border-spacing: 0; font-size: 12.5px; width: max-content; min-width: 100%; font-variant-numeric: tabular-nums; }
+.ebt th, .ebt td { white-space: nowrap; }
+.ebt tbody tr:hover > td:not(.ebt-e) { background-color: color-mix(in srgb, var(--card) 93%, #1C9FD4) !important; }
+.ebt tbody tr.ebt-muted > td { color: #94A3B8 !important; }
+.ebt tbody tr.ebt-muted > td.ebt-e { background: var(--card) !important; }
+.ebt tbody tr.ebt-muted .ebt-pill { filter: grayscale(1); opacity: .8; }
+.ebt .ebt-sl { border-right: 0.5px solid transparent; }
+.ebt[data-l="1"] .ebt-sl { box-shadow: 10px 0 12px -10px rgba(15,23,42,0.35); border-right-color: var(--border, #E2E8F0); }
+.ebt .ebt-sr0 { border-left: 0.5px solid var(--border, #E2E8F0); }
+.ebt[data-r="1"] .ebt-sr0 { box-shadow: -10px 0 12px -10px rgba(15,23,42,0.35); }
+.ebt th.ebt-sort { cursor: pointer; user-select: none; }
+.ebt th.ebt-sort:hover { color: #1F3C84 !important; }
+.ebt-note { display: inline-block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.ebt-chip { padding: 5px 11px; font-size: 12px; font-weight: 700; border: 0.5px solid var(--border, #E2E8F0); background: var(--card); color: #64748B; cursor: pointer; border-radius: 999px; font-family: inherit; }
+.ebt-chip:hover { color: #1F3C84; border-color: #1C9FD4; }
+.ebt-chip[aria-pressed="true"] { background: #1F3C84; color: #fff; border-color: #1F3C84; }
+.ebt-tab { position: relative; padding: 10px 2px 11px; margin-right: 22px; font-size: 13px; font-weight: 700; border: none; background: none; cursor: pointer; color: #64748B; font-family: inherit; }
+.ebt-tab:hover { color: #1F3C84; }
+.ebt-tab[aria-selected="true"] { color: #1F3C84; }
+.ebt-tab[aria-selected="true"]::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: #1F3C84; }
+.ebt-jump { font-size: 11.5px; font-weight: 700; color: #1C9FD4; background: none; border: none; cursor: pointer; padding: 2px 0; font-family: inherit; }
+.ebt-jump:hover { text-decoration: underline; }
+`
+function useTableCss() {
+  useEffect(() => {
+    if (document.getElementById('ebt-css')) return
+    const el = document.createElement('style')
+    el.id = 'ebt-css'
+    el.textContent = TABLE_CSS
+    document.head.appendChild(el)
+  }, [])
+}
+
+const PIN_W = 132 // width of each right-pinned (EBITDA) column
+const PIN_W_NARROW = 104
+const useNarrow = () => {
+  const q = '(max-width: 640px)'
+  const [n, setN] = useState(() => typeof window !== 'undefined' && window.matchMedia(q).matches)
+  useEffect(() => {
+    const m = window.matchMedia(q)
+    const on = () => setN(m.matches)
+    m.addEventListener ? m.addEventListener('change', on) : m.addListener(on)
+    return () => (m.removeEventListener ? m.removeEventListener('change', on) : m.removeListener(on))
+  }, [])
+  return n
+}
+const tint = (v, strong) => {
+  if (!isNum(v) || Math.round(v) === 0) return 'var(--card)'
+  return 'color-mix(in srgb, var(--card) ' + (strong ? 86 : 91) + '%, ' + (v < 0 ? '#EF4444' : '#4CAE6F') + ')'
+}
+const STATUS_PILL = s => {
+  const t = norm(s)
+  if (!t) return null
+  const tone = /^not active/i.test(t) ? ['#F1F5F9', '#64748B'] : /senior manager/i.test(t) ? ['#E8EEFA', '#1F3C84'] : /not in team count/i.test(t) ? ['#E6F6F7', '#167E86'] : ['#E9F6EE', '#2F8F55']
+  return <span className="ebt-pill" style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, background: tone[0], color: tone[1] }}>{t}</span>
+}
+
+/**
+ * columns: [{ i, label, kind: 'name'|'text'|'num'|'ebitda'|'status'|'note'|'muted', group, groupStart, pin }]
+ * rows:    arrays (source rows). topRows / bottomRows: [{ cells, label, tone }] drawn bold, never sorted.
+ */
+function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, groups, rowMuted, rowTitle, fill, maxHeight, emptyText, resetKey }) {
+  useTableCss()
+  const narrow = useNarrow()
+  const pinW = narrow ? PIN_W_NARROW : PIN_W
+  const box = useRef(null)
+  const head = useRef(null)
+  const topRefs = useRef([])
+  const [tops, setTops] = useState([])
+  const [edge, setEdge] = useState({ l: false, r: false })
+  const [sort, setSort] = useState(null)
+  const measure = useCallback(() => {
+    const el = box.current
+    if (!el) return
+    const l = el.scrollLeft > 1
+    const r = el.scrollLeft + el.clientWidth < el.scrollWidth - 1
+    setEdge(e => (e.l === l && e.r === r ? e : { l, r }))
+  }, [])
+  useEffect(() => {
+    measure()
+    const el = box.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [measure, columns.length, rows.length])
+  // In a scrolling table the TOTAL (and Shown) rows stay just under the header.
+  useLayoutEffect(() => {
+    if (!fill || !head.current) return
+    let y = head.current.offsetHeight
+    const next = topRows.map((_, k) => { const t = y; const el = topRefs.current[k]; y += el ? el.offsetHeight : 36; return t })
+    setTops(prev => (prev.length === next.length && prev.every((v, k) => v === next[k]) ? prev : next))
+  })
+
+  const pinned = columns.filter(c => c.pin)
+  const rightOf = c => (pinned.length - 1 - pinned.indexOf(c)) * pinW
+
+  // A new sort or filter starts at the top of the list, not wherever the last one was scrolled to.
+  useEffect(() => { if (box.current) box.current.scrollTop = 0 }, [sort, resetKey])
+
+  const sorted = useMemo(() => {
+    if (!sort) return rows
+    const { i, dir } = sort
+    return rows.slice().sort((a, b) => {
+      const x = a[i], y = b[i]
+      const bx = isBlank(x), by = isBlank(y)
+      if (bx || by) return bx === by ? 0 : bx ? 1 : -1 // blanks always last
+      if (isNum(x) && isNum(y)) return dir * (x - y)
+      return dir * String(x).localeCompare(String(y))
+    })
+  }, [rows, sort])
+  const clickSort = c => {
+    if (!sortable) return
+    setSort(s => (s && s.i === c.i ? (s.dir === -1 ? { i: c.i, dir: 1 } : null) : { i: c.i, dir: c.kind === 'name' || c.kind === 'text' ? 1 : -1 }))
+  }
+
+  const headBase = { padding: '9px 10px', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: C.muted, borderBottom: '1px solid ' + C.border, background: 'var(--card)' }
+  const stickyFor = (c, isHead) => {
+    if (c.kind === 'name') return { position: 'sticky', left: 0, zIndex: isHead ? 5 : 2, minWidth: narrow ? 140 : 170, maxWidth: narrow ? 150 : 260, overflow: 'hidden', textOverflow: 'ellipsis' }
+    if (c.pin) return { position: 'sticky', right: rightOf(c), zIndex: isHead ? 5 : 2, width: pinW, minWidth: pinW, maxWidth: pinW }
+    return {}
+  }
+  const classFor = c => [c.kind === 'name' ? 'ebt-sl' : '', c.pin && pinned.indexOf(c) === 0 ? 'ebt-sr0' : '', c.kind === 'ebitda' ? 'ebt-e' : ''].filter(Boolean).join(' ')
+  const groupLine = c => (c.groupStart ? { borderLeft: '1px solid ' + C.border } : {})
+
+  const cell = (c, v, strong) => {
+    const num = isNum(v)
+    const zero = num && Math.round(v) === 0
+    const st = {
+      padding: '8px 10px', borderBottom: '0.5px solid ' + C.border, textAlign: num || c.kind === 'num' || c.kind === 'ebitda' ? 'right' : 'left',
+      fontWeight: strong || c.kind === 'name' || (c.kind === 'ebitda' && !zero) ? 700 : 400,
+      color: c.kind === 'ebitda' && num && !zero ? (v < 0 ? '#B91C1C' : '#2F8F55') : zero || c.kind === 'muted' ? C.muted : C.text,
+      background: c.kind === 'ebitda' ? tint(v, strong) : strong ? 'var(--bg2)' : 'var(--card)',
+      ...groupLine(c), ...stickyFor(c, false),
+    }
+    let content
+    if (c.kind === 'status') content = STATUS_PILL(v)
+    else if (c.kind === 'note' || c.kind === 'muted') content = <span className="ebt-note" title={isBlank(v) ? '' : String(v)}>{isBlank(v) ? '' : String(v)}</span>
+    else content = num ? fmtNum(v) : isBlank(v) ? '' : String(v)
+    if (c.kind === 'name') return <td key={c.i} className={classFor(c)} style={st} title={isBlank(v) ? '' : String(v)}>{content}</td>
+    return <td key={c.i} className={classFor(c)} style={st}>{content}</td>
+  }
+  const fixedRow = (r, k, top) => (
+    <tr key={k} className="ebt-fixed" ref={top != null ? el => { topRefs.current[top] = el } : undefined}>
+      {columns.map(c => {
+        const td = cell(c, c.kind === 'name' && r.label != null ? r.label : r.cells[c.i], true)
+        if (top == null || !fill || tops[top] == null) return td
+        const sticky = c.kind === 'name' || c.pin
+        return React.cloneElement(td, { style: { ...td.props.style, position: 'sticky', top: tops[top], zIndex: sticky ? 4 : 3, borderBottom: '1px solid ' + C.border } })
+      })}
+    </tr>
+  )
+
+  const groupCells = []
+  // The name column and each pinned column get a band cell of their own, so their sticky band cell lines up.
+  if (groups) columns.forEach(c => {
+    const last = groupCells[groupCells.length - 1]
+    const own = c.kind === 'name' || c.pin || c.groupStart
+    if (last && !own && last.c.kind !== 'name' && !last.c.pin && last.label === (c.group || '')) last.span++
+    else groupCells.push({ label: c.group || '', span: 1, c })
+  })
+
   return (
-    <div style={{ overflowX: 'auto' }}>
-      <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 12.5 }}>
-        <thead>
+    <div ref={box} className="ebt" data-l={edge.l ? '1' : '0'} data-r={edge.r ? '1' : '0'} onScroll={measure}
+      style={{ overflow: 'auto', border: '0.5px solid ' + C.border, borderRadius: 10, background: 'var(--card)', ...(fill ? { flex: 1, minHeight: 320 } : {}), ...(maxHeight ? { maxHeight } : {}) }}>
+      <table>
+        <thead ref={head} style={{ position: 'sticky', top: 0, zIndex: 6 }}>
+          {groups && (
+            <tr>
+              {groupCells.map((g, k) => (
+                <th key={k} colSpan={g.span} title={g.c.groupTitle || undefined} className={g.c.kind === 'name' ? 'ebt-sl' : g.c.pin && pinned.indexOf(g.c) === 0 ? 'ebt-sr0' : ''}
+                  style={{ ...headBase, padding: '7px 10px', color: '#1F3C84', fontWeight: 800, textAlign: 'center', borderBottom: '0.5px solid ' + C.border, ...(k && g.label ? { borderLeft: '1px solid ' + C.border } : {}), ...(g.c.kind === 'name' ? { position: 'sticky', left: 0, zIndex: 6 } : {}), ...(g.c.pin && g.span === 1 ? { position: 'sticky', right: rightOf(g.c), zIndex: 6 } : {}) }}>
+                  {g.label}
+                </th>
+              ))}
+            </tr>
+          )}
           <tr>
-            {header.map((h, i) => (
-              <th key={i} style={{ textAlign: i === 0 ? 'left' : 'right', padding: '8px 10px', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: C.muted, borderBottom: '1px solid ' + C.border, whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)' }}>{String(h)}</th>
-            ))}
+            {columns.map(c => {
+              const active = sort && sort.i === c.i
+              return (
+                <th key={c.i} className={[classFor(c), sortable ? 'ebt-sort' : ''].join(' ')} onClick={() => clickSort(c)} title={c.title || (sortable ? 'Click to sort' : undefined)}
+                  aria-sort={active ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}
+                  style={{ ...headBase, textAlign: c.kind === 'num' || c.kind === 'ebitda' ? 'right' : 'left', color: active ? '#1F3C84' : C.muted, ...groupLine(c), ...stickyFor(c, true) }}>
+                  {c.label}{active ? (sort.dir === -1 ? ' ↓' : ' ↑') : ''}
+                </th>
+              )
+            })}
           </tr>
         </thead>
         <tbody>
-          {rows.map((r, ri) => {
-            const strong = boldLast && ri === rows.length - 1
-            return (
-              <tr key={ri} style={{ background: strong ? 'var(--bg2)' : undefined }}>
-                {r.map((v, ci) => {
-                  const neg = isNeg(v)
-                  const isE = ebitdaCol != null && ci === ebitdaCol
-                  return (
-                    <td key={ci} style={{ textAlign: ci === 0 ? 'left' : 'right', padding: '7px 10px', borderBottom: '0.5px solid ' + C.border, whiteSpace: 'nowrap', fontWeight: strong || isE ? 700 : 400, color: isE ? (neg ? '#B91C1C' : '#2F8F55') : C.text }}>
-                      {ci === 0 ? String(v) : fmtNum(v)}
-                    </td>
-                  )
-                })}
-              </tr>
-            )
-          })}
+          {topRows.map((r, k) => fixedRow(r, 't' + k, k))}
+          {sorted.map((r, ri) => (
+            <tr key={ri} className={rowMuted && rowMuted(r) ? 'ebt-muted' : ''} title={rowTitle ? rowTitle(r) : undefined}>
+              {columns.map(c => cell(c, r[c.i], false))}
+            </tr>
+          ))}
+          {!sorted.length && (
+            <tr><td colSpan={columns.length} style={{ padding: '28px 12px', textAlign: 'center', color: C.muted, fontSize: 12.5 }}>{emptyText || 'Nothing to show'}</td></tr>
+          )}
+          {bottomRows.map((r, k) => fixedRow(r, 'b' + k))}
         </tbody>
       </table>
     </div>
   )
 }
 
+// A section box. Tall tables must show in full, so it never clips.
+const Section = React.forwardRef(({ title, meta, children }, ref) => (
+  <section ref={ref} style={{ background: 'var(--card)', border: '0.5px solid ' + C.border, borderRadius: 12, padding: '14px 16px 16px', boxShadow: '0 1px 4px rgba(15,23,42,0.04)', flexShrink: 0, scrollMarginTop: 12 }}>
+    <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, marginBottom: 10, flexWrap: 'wrap' }}>
+      <h2 style={{ fontSize: 13.5, fontWeight: 800, color: C.text, margin: 0 }}>{title}</h2>
+      {meta ? <span style={{ fontSize: 11.5, color: C.muted }}>{meta}</span> : null}
+    </div>
+    {children}
+  </section>
+))
 
-// ---- Manager EBITDA and Person EBITDA views: the live workbook's tabs of the same names, as they are ----
-// (rows 1-3 notes, 4 month band, 5 header, 6 total, 7+ rows). Columns that are blank everywhere (December until
-// the sheet moves to December) are hidden. Search, click a header to sort.
-const VIEWS = [{ key: 'report', label: 'Team report' }, { key: 'manager', label: 'Manager EBITDA' }, { key: 'person', label: 'Person EBITDA' }]
-
-async function fetchTab(kind) {
-  const r = await fetch('/api/send-report?type=ebitda_manager_view', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ view: kind }) })
-  const d = await r.json().catch(() => ({}))
-  if (!r.ok || !d.ok) throw new Error(d.error || 'Failed to read the sheet')
-  return d
+// Column list for a sheet table: first column is the name; EBITDA columns are pinned right (always visible).
+const SHORT_HEAD = { 'team size (incl. manager)': 'Team', 'team size': 'Team' }
+function sheetColumns(header, opts = {}) {
+  const cols = header.map((h, i) => {
+    const n = norm(h)
+    const key = n.toLowerCase()
+    if (opts.skip && opts.skip.includes(key)) return null
+    const kind = i === 0 ? 'name' : isEbitdaHead(n) ? 'ebitda' : key === 'managers' ? 'muted' : 'num'
+    return { i, label: SHORT_HEAD[key] || n, title: SHORT_HEAD[key] ? n : undefined, kind, pin: kind === 'ebitda' }
+  }).filter(Boolean)
+  // Text columns (e.g. "Managers") right after the name, so the pinned EBITDA columns stay last.
+  return cols.filter(c => c.kind === 'name').concat(cols.filter(c => c.kind === 'muted'), cols.filter(c => c.kind === 'num'), cols.filter(c => c.kind === 'ebitda'))
 }
 
-const isBlank = v => v === undefined || v === null || v === ''
+// ---------- Team report view ----------
+function ReportView({ data, error, month }) {
+  const sheet = data.sheet || {}
+  const refs = useRef({})
+  const sections = []
+  const add = (key, label) => { sections.push({ key, label }); return el => { refs.current[key] = el } }
 
-function TabGrid({ grid, kind }) {
-  const [q, setQ] = useState('')
-  const [sort, setSort] = useState(null) // { col, dir }
-  const band = grid[3] || []
-  const header = grid[4] || []
-  const total = grid[5] || []
-  const body = grid.slice(6).filter(r => r && !isBlank(r[0]))
-  const width = Math.max(header.length, ...body.map(r => r.length), total.length)
-  const keep = []
-  for (let c = 0; c < width; c++) {
-    if (isBlank(header[c])) continue
-    const any = c === 0 || body.some(r => !isBlank(r[c])) || !isBlank(total[c])
-    if (any) keep.push(c)
-  }
-  // Month band label per column (carried forward from the band row).
-  const bandOf = []
-  let cur = ''
-  for (let c = 0; c < width; c++) { if (!isBlank(band[c])) cur = String(band[c]); bandOf[c] = cur }
-  const isEbitda = c => /ebitda/i.test(String(header[c] || ''))
-  const ql = q.trim().toLowerCase()
-  let rows = ql ? body.filter(r => r.some(v => String(v === undefined || v === null ? '' : v).toLowerCase().includes(ql))) : body
-  if (sort) {
-    const { col, dir } = sort
-    rows = rows.slice().sort((a, b) => {
-      const x = a[col], y = b[col]
-      const nx = typeof x === 'number', ny = typeof y === 'number'
-      const v = nx && ny ? x - y : nx ? -1 : ny ? 1 : String(x || '').localeCompare(String(y || ''))
-      return dir * v
-    })
-  }
-  const clickSort = c => setSort(s => (s && s.col === c ? (s.dir === -1 ? { col: c, dir: 1 } : null) : { col: c, dir: -1 }))
-  const groups = []
-  keep.forEach(c => { const g = bandOf[c] || ''; const last = groups[groups.length - 1]; if (last && last.label === g) last.span++; else groups.push({ label: g, span: 1 }) })
-  const cellStyle = (c, v, strong) => ({
-    textAlign: typeof v === 'number' ? 'right' : 'left', padding: '7px 10px', borderBottom: '0.5px solid ' + C.border, whiteSpace: 'nowrap',
-    fontWeight: strong || isEbitda(c) ? 700 : 400,
-    color: isEbitda(c) && typeof v === 'number' ? (v < 0 ? '#B91C1C' : '#2F8F55') : C.text,
-    background: isEbitda(c) && typeof v === 'number' ? (v < 0 ? 'rgba(239,68,68,0.07)' : 'rgba(76,174,111,0.09)') : undefined,
-    position: c === 0 ? 'sticky' : undefined, left: c === 0 ? 0 : undefined, zIndex: c === 0 ? 1 : undefined,
-  })
-  const firstBg = strong => (strong ? 'var(--bg2)' : 'var(--card)')
+  const cons = sheet.consolidated
+  const consTotal = cons && cons.rows.find(r => /^total$/i.test(norm(r[0])))
+  const h = cons ? cons.header.map(x => norm(x).toLowerCase()) : []
+  const col = name => h.indexOf(name)
+  const eIdx = cons ? cons.header.map((x, i) => (isEbitdaHead(x) ? i : -1)).filter(i => i >= 0) : []
+  const totals = data.totals || {}
+  const summary = (sheet.summary || []).map(stripSheetRefs).filter(Boolean)
+
+  const kpis = consTotal ? [
+    { label: 'Total revenue', value: fmtShort(consTotal[col('total revenue')]) },
+    { label: 'Total cost', value: fmtShort(consTotal[col('total cost')]) },
+    ...eIdx.map(i => ({ label: norm(cons.header[i]), value: fmtShort(consTotal[i]) })),
+    { label: 'Managers in profit', value: totals.managers ? totals.profit + ' of ' + totals.managers : '-' },
+  ] : []
+
+  const teams = (sheet.teams || []).filter(t => t.rows && t.rows.length)
+  const sm = sheet.seniorManagers && sheet.seniorManagers.rows.length ? sheet.seniorManagers : null
+  const recon = sheet.recon
+  const reconLabels = ['', 'Report tables', 'Team Mapping', 'Difference']
+  const reconOk = recon && recon.rows.every(r => !isNum(r[3]) || Math.abs(r[3]) < 1)
+
+  const node = (
+    <>
+      {cons && (
+        <Section ref={add('teams', 'Teams')} title="Team-wise view" meta={cons.rows.length - (consTotal ? 1 : 0) + ' teams'}>
+          <DataTable columns={sheetColumns(cons.header)} rows={cons.rows.filter(r => r !== consTotal)} bottomRows={consTotal ? [{ cells: consTotal, label: 'Total' }] : []} />
+        </Section>
+      )}
+      {sm && (
+        <Section ref={add('sm', 'Senior managers')} title={sm.title} meta={sm.rows.length + ' senior managers'}>
+          <DataTable sortable columns={sheetColumns(sm.header)} rows={sm.rows} bottomRows={[{ cells: sm.titleRow.map((v, i) => (norm(sm.header[i]).toLowerCase() === 'managers' ? '' : v)), label: 'Total' }]} />
+        </Section>
+      )}
+      {teams.map(t => (
+        <Section key={t.key} ref={add('team_' + t.key, t.key)} title={t.title} meta={t.rows.length + (t.rows.length === 1 ? ' manager' : ' managers')}>
+          <DataTable sortable columns={sheetColumns(t.header)} rows={t.rows} bottomRows={t.titleRow && t.titleRow.length ? [{ cells: t.titleRow, label: 'Total' }] : []} />
+        </Section>
+      ))}
+      {sheet.difference && sheet.difference.rows.length > 0 && (
+        <Section ref={add('diff', 'Not in a team')} title={sheet.difference.title} meta={sheet.difference.rows.length + (sheet.difference.rows.length === 1 ? ' person' : ' people')}>
+          <DataTable columns={sheetColumns(sheet.difference.header)} rows={sheet.difference.rows} />
+        </Section>
+      )}
+      {recon && (
+        <Section ref={add('check', 'Check')} title="Check against Team Mapping" meta={reconOk ? 'All differences are zero' : 'Some differences are not zero'}>
+          <DataTable
+            columns={[{ i: 0, label: 'Line', kind: 'name' }, { i: 1, label: reconLabels[1], kind: 'num' }, { i: 2, label: reconLabels[2], kind: 'num' }, { i: 3, label: reconLabels[3], kind: 'num' }]}
+            rows={recon.rows.map(r => [r[0], r[1], r[2], isNum(r[3]) && Math.abs(r[3]) < 1 ? 0 : r[3]])} />
+        </Section>
+      )}
+    </>
+  )
+
+  const jump = key => { const el = refs.current[key]; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <input value={q} onChange={e => setQ(e.target.value)} placeholder={kind === 'person' ? 'Search name, manager, team, email or note' : 'Search manager'}
-          style={{ padding: '7px 12px', fontSize: 12.5, borderRadius: 8, border: '0.5px solid ' + C.border, background: 'var(--card)', color: C.text, fontFamily: FONT, minWidth: 280 }} />
-        <span style={{ fontSize: 11.5, color: C.muted }}>{rows.length + ' of ' + body.length + (kind === 'person' ? ' people' : ' rows')}{sort ? '  |  sorted by ' + String(header[sort.col]) + (bandOf[sort.col] ? ' (' + bandOf[sort.col] + ')' : '') : ''}</span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {error && (
+        <div style={{ padding: '8px 12px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12 }}>
+          {'Could not refresh just now (' + error + '). Showing the last read.'}
+        </div>
+      )}
+      {kpis.length > 0 && (
+        <div className="lq-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(' + kpis.length + ', minmax(0, 1fr))', gap: 12 }}>
+          {kpis.map(k => <KPICard key={k.label} label={k.label} value={k.value} sub={k.label === 'Managers in profit' ? 'EBITDA above zero' : (data.dateLabel ? 'As on ' + data.dateLabel : undefined)} />)}
+        </div>
+      )}
+      {summary.length > 0 && <div style={{ fontSize: 12.5, color: C.muted, lineHeight: 1.55, maxWidth: 1100 }}>{summary.join(' ')}</div>}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 11, color: C.muted, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase' }}>Jump to</span>
+        {sections.map(s => <button key={s.key} className="ebt-jump" onClick={() => jump(s.key)}>{s.label}</button>)}
       </div>
-      <div style={{ overflow: 'auto', maxHeight: 'calc(100vh - 230px)', border: '0.5px solid ' + C.border, borderRadius: 10, background: 'var(--card)' }}>
-        <table style={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, width: 'max-content', minWidth: '100%' }}>
-          <thead style={{ position: 'sticky', top: 0, zIndex: 3, background: 'var(--card)' }}>
-            <tr>
-              {groups.map((g, i) => (
-                <th key={i} colSpan={g.span} style={{ padding: '6px 10px', fontSize: 10.5, fontWeight: 800, letterSpacing: '0.05em', textTransform: 'uppercase', color: '#1F3C84', borderBottom: '0.5px solid ' + C.border, borderLeft: i ? '1px solid ' + C.border : undefined, textAlign: 'center', background: 'var(--card)' }}>{g.label}</th>
-              ))}
-            </tr>
-            <tr>
-              {keep.map(c => (
-                <th key={c} onClick={() => clickSort(c)} title="Click to sort"
-                  style={{ padding: '8px 10px', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: C.muted, borderBottom: '1px solid ' + C.border, whiteSpace: 'nowrap', cursor: 'pointer', textAlign: c === 0 ? 'left' : 'right', background: 'var(--card)', position: c === 0 ? 'sticky' : undefined, left: c === 0 ? 0 : undefined, zIndex: c === 0 ? 4 : undefined }}>
-                  {String(header[c])}{sort && sort.col === c ? (sort.dir === -1 ? ' ▼' : ' ▲') : ''}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              {keep.map(c => (
-                <td key={c} style={Object.assign(cellStyle(c, total[c], true), { background: c === 0 ? firstBg(true) : 'var(--bg2)' })}>{typeof total[c] === 'number' ? fmtNum(total[c]) : String(isBlank(total[c]) ? '' : total[c])}</td>
-              ))}
-            </tr>
-            {rows.map((r, ri) => (
-              <tr key={ri}>
-                {keep.map(c => {
-                  const v = r[c]
-                  const st = cellStyle(c, v, false)
-                  if (c === 0) st.background = firstBg(false)
-                  return <td key={c} style={st}>{typeof v === 'number' ? fmtNum(v) : String(isBlank(v) ? '' : v)}</td>
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {node}
     </div>
   )
 }
 
-function TabView({ kind }) {
-  const key = 'lq_manager_ebitda_tab_v1_' + kind
+// ---------- Manager EBITDA / Person EBITDA views ----------
+// The workbook tabs: rows 1-3 notes, 4 month band, 5 header, 6 total, 7+ rows. Columns blank everywhere (December until
+// the sheet moves to December) are hidden.
+function gridModel(grid, kind) {
+  const band = grid[3] || [], header = grid[4] || [], total = grid[5] || []
+  const body = grid.slice(6).filter(r => r && !isBlank(r[0]))
+  const width = Math.max(header.length, total.length, ...body.map(r => r.length))
+  const bandOf = []
+  let cur = ''
+  for (let c = 0; c < width; c++) { if (!isBlank(band[c])) cur = norm(band[c]); bandOf[c] = cur }
+  const columns = []
+  let lastGroup = null
+  for (let c = 0; c < width; c++) {
+    const head = norm(header[c])
+    if (!head) continue
+    if (c > 0 && !body.some(r => !isBlank(r[c])) && isBlank(total[c])) continue
+    const k = head.toLowerCase()
+    const kind = c === 0 ? 'name' : isEbitdaHead(head) ? 'ebitda' : k.startsWith('status') ? 'status' : k === 'note' ? 'note' : k === 'email' ? 'muted' : body.some(r => isNum(r[c])) ? 'num' : 'text'
+    const group = c === 0 ? '' : bandOf[c].replace(/\s*\(.*\)\s*$/, '') // "Combined (Oct + Nov + Dec)" -> "Combined"
+    columns.push({ i: c, label: head, kind, group, groupTitle: c === 0 ? '' : bandOf[c], groupStart: c > 0 && group !== lastGroup && !!group })
+    lastGroup = group
+  }
+  // Pin the last EBITDA column (Combined) to the right.
+  const lastE = [...columns].reverse().find(c => c.kind === 'ebitda')
+  if (lastE) lastE.pin = true
+  const pinned = lastE ? [lastE] : []
+  const ordered = columns.filter(c => !c.pin).concat(pinned)
+  const idx = name => columns.findIndex(c => c.label.toLowerCase() === name)
+  return { columns: ordered, body, total, header, bandOf, statusCol: idx('status (now)') >= 0 ? columns[idx('status (now)')].i : -1, categoryCol: idx('category') >= 0 ? columns[idx('category')].i : -1, managerCol: kind === 'person' && idx('manager') >= 0 ? columns[idx('manager')].i : -1 }
+}
+
+function csvOf(columns, rows) {
+  const esc = v => { const s = isBlank(v) ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s }
+  const head = columns.map(c => esc((c.group ? c.group + ' - ' : '') + c.label)).join(',')
+  return [head].concat(rows.map(r => columns.map(c => esc(isNum(r[c.i]) ? Math.round(r[c.i]) : r[c.i])).join(','))).join('\n')
+}
+
+function TabView({ kind, reloadToken, onMeta }) {
+  const key = 'lq_manager_ebitda_tab_v2_' + kind
   const cached = getSession(key)
   const [d, setD] = useState(cached ? cached.data : null)
   const [err, setErr] = useState(null)
-  const [busy, setBusy] = useState(false)
+  const [q, setQ] = useState('')
+  const [status, setStatus] = useState('all')
+  const [cat, setCat] = useState('all')
+  const [mgr, setMgr] = useState('all')
+  const searchRef = useRef(null)
+  const reqId = useRef(0)
+
   const load = useCallback(async () => {
-    setBusy(true)
-    try { const x = await fetchTab(kind); setD(x); setErr(null); setSession(key, x) } catch (e) { setErr(e.message || String(e)) } finally { setBusy(false) }
-  }, [kind, key])
-  useEffect(() => { load() }, [load])
+    const id = ++reqId.current
+    onMeta && onMeta({ busy: true })
+    try {
+      const x = await postView({ view: kind })
+      if (id !== reqId.current) return
+      setD(x); setErr(null); setSession(key, x)
+      onMeta && onMeta({ busy: false, readAt: x.readAt })
+    } catch (e) {
+      if (id !== reqId.current) return
+      setErr(e.message || String(e))
+      onMeta && onMeta({ busy: false })
+    }
+  }, [kind, key, onMeta])
+  useEffect(() => { if (d && onMeta) onMeta({ readAt: d.readAt }) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load() }, [load, reloadToken])
+
+  // "/" focuses the search box; Esc clears it.
+  useEffect(() => {
+    const onKey = e => {
+      if (e.key === '/' && document.activeElement && !/input|textarea/i.test(document.activeElement.tagName)) { e.preventDefault(); searchRef.current && searchRef.current.focus() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const grid = (d && d.grid) || []
+  const m = useMemo(() => (grid.length > 6 ? gridModel(grid, kind) : null), [grid, kind])
+  const ql = q.trim().toLowerCase()
+  const categories = useMemo(() => (m && m.categoryCol >= 0 ? [...new Set(m.body.map(r => norm(r[m.categoryCol])).filter(Boolean))].sort() : []), [m])
+  const managers = useMemo(() => (m && m.managerCol >= 0 ? [...new Set(m.body.map(r => norm(r[m.managerCol])).filter(Boolean))].sort((a, b) => a.localeCompare(b)) : []), [m])
+
+  const special = r => /^\(/.test(norm(r[0])) // "(not in a manager's team)": always at the bottom
+  const filtered = useMemo(() => {
+    if (!m) return []
+    return m.body.filter(r => {
+      if (special(r)) return false
+      if (status !== 'all' && m.statusCol >= 0) {
+        const s = norm(r[m.statusCol]).toLowerCase()
+        if (status === 'active' && !s.startsWith('active')) return false
+        if (status === 'inactive' && !s.startsWith('not active')) return false
+      }
+      if (cat !== 'all' && m.categoryCol >= 0 && norm(r[m.categoryCol]) !== cat) return false
+      if (mgr !== 'all' && m.managerCol >= 0 && norm(r[m.managerCol]) !== mgr) return false
+      if (ql && !r.some(v => String(isBlank(v) ? '' : v).toLowerCase().includes(ql))) return false
+      return true
+    })
+  }, [m, status, cat, mgr, ql])
+  const specials = m ? m.body.filter(special) : []
+  const filtering = !!ql || status !== 'all' || cat !== 'all' || mgr !== 'all'
+
+  // Latest month's team-size column (Manager view): a manager with no team now is shown muted.
+  const sizeNow = useMemo(() => {
+    if (!m || kind !== 'manager') return -1
+    const sizes = m.columns.filter(c => /^team size$/i.test(c.label))
+    const months = sizes.filter(c => !/combined/i.test(c.group))
+    return months.length ? months[months.length - 1].i : -1
+  }, [m, kind])
+  const rowMuted = r => (kind === 'person' ? m.statusCol >= 0 && /^not active/i.test(norm(r[m.statusCol])) : sizeNow >= 0 && (!isNum(r[sizeNow]) || r[sizeNow] === 0))
+  const rowTitle = r => (kind === 'manager' && rowMuted(r) ? 'No team this month' : undefined)
+
+  const shownRow = useMemo(() => {
+    if (!m || !filtering) return null
+    const cells = []
+    m.columns.forEach(c => { if (c.kind === 'num' || c.kind === 'ebitda') cells[c.i] = filtered.reduce((a, r) => a + (isNum(r[c.i]) ? r[c.i] : 0), 0) })
+    return { cells, label: 'Shown (' + filtered.length + ')' }
+  }, [m, filtering, filtered])
+
+  const download = () => {
+    if (!m) return
+    const rows = [m.total].concat(filtered, specials)
+    const blob = new Blob([csvOf(m.columns, rows)], { type: 'text/csv;charset=utf-8' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = (kind === 'person' ? 'person-ebitda' : 'manager-ebitda') + '-' + new Date().toISOString().slice(0, 10) + '.csv'
+    document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+  const clear = () => { setQ(''); setStatus('all'); setCat('all'); setMgr('all') }
+
+  if (!m) {
+    return err
+      ? <div style={{ padding: '10px 14px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12.5, maxWidth: 560 }}>{'Could not read the sheet: ' + err} <Button size="sm" onClick={load}>Try again</Button></div>
+      : <DashboardSkeleton />
+  }
+  const noun = kind === 'person' ? 'people' : 'managers'
+  const note = norm(grid[1] && grid[1][0])
+  const check = norm(grid[2] && grid[2][0]).replace(/^Check against the EBITDA tabs \(difference should be 0\):\s*/i, '')
+  const checkOk = /October 0\b/.test(check) && /November 0\b/.test(check)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
+      {err && <div style={{ padding: '8px 12px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12 }}>{'Could not refresh just now (' + err + '). Showing the last read.'}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 10.5, color: C.muted }}>{d && d.readAt ? 'Read from sheet tab "' + d.tab + '" ' + new Date(d.readAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}{busy ? '…' : ''}</span>
-        <Button size="sm" onClick={load} disabled={busy}>{busy ? 'Refreshing' : 'Refresh'}</Button>
+        <div style={{ position: 'relative' }}>
+          <input ref={searchRef} value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setQ('') }}
+            placeholder={kind === 'person' ? 'Search name, manager, email, note' : 'Search manager'} aria-label="Search"
+            style={{ padding: '7px 30px 7px 12px', fontSize: 12.5, borderRadius: 8, border: '0.5px solid ' + C.border, background: 'var(--card)', color: C.text, fontFamily: FONT, width: 250, maxWidth: '100%', boxSizing: 'border-box', outline: 'none' }} />
+          {q ? <button onClick={() => setQ('')} aria-label="Clear search" style={{ position: 'absolute', right: 6, top: 5, border: 'none', background: 'none', cursor: 'pointer', color: C.muted, fontSize: 14, lineHeight: 1 }}>×</button>
+            : <span style={{ position: 'absolute', right: 9, top: 7, fontSize: 10.5, color: C.muted, border: '0.5px solid ' + C.border, borderRadius: 4, padding: '0 4px' }}>/</span>}
+        </div>
+        {m.statusCol >= 0 && (
+          <div style={{ display: 'flex', gap: 6 }} role="group" aria-label="Status">
+            {[['all', 'All'], ['active', 'Active'], ['inactive', 'Not active']].map(([k, l]) => <button key={k} className="ebt-chip" aria-pressed={status === k} onClick={() => setStatus(k)}>{l}</button>)}
+          </div>
+        )}
+        {categories.length > 1 && (
+          <Dropdown minWidth={140} value={cat} onChange={setCat} options={[{ value: 'all', label: 'All categories' }].concat(categories.map(c => ({ value: c, label: c })))} />
+        )}
+        {managers.length > 1 && (
+          <Dropdown minWidth={170} value={mgr} onChange={setMgr} options={[{ value: 'all', label: 'All managers' }].concat(managers.map(c => ({ value: c, label: c })))} />
+        )}
+        {filtering && <button className="ebt-jump" onClick={clear}>Clear filters</button>}
+        <span style={{ flex: 1 }} />
+        <span style={{ fontSize: 11.5, color: C.muted }}>{filtering ? filtered.length + ' of ' + (m.body.length - specials.length) + ' ' + noun : (m.body.length - specials.length) + ' ' + noun}</span>
+        <Button size="sm" variant="secondary" onClick={download}>Download CSV</Button>
       </div>
-      {err && <div style={{ padding: '8px 12px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12 }}>{'Could not read the sheet: ' + err}</div>}
-      {grid[1] && grid[1][0] ? <div style={{ fontSize: 12, color: C.muted, lineHeight: 1.5, maxWidth: 1100 }}>{String(grid[1][0])}</div> : null}
-      {grid[2] && grid[2][0] ? <div style={{ fontSize: 12, color: C.text, fontWeight: 600 }}>{String(grid[2][0])}</div> : null}
-      {grid.length > 6 ? <TabGrid grid={grid} kind={kind} /> : (!err ? <DashboardSkeleton /> : null)}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: checkOk ? '#2F8F55' : '#B91C1C', fontWeight: 600 }}>
+        <span aria-hidden>{checkOk ? '✓' : '!'}</span>
+        <span>{'Matches the EBITDA tabs: ' + check}</span>
+        {note ? <span title={note} style={{ color: C.muted, fontWeight: 400, cursor: 'help', borderBottom: '1px dotted ' + C.muted, whiteSpace: 'nowrap' }}>How this is built</span> : null}
+      </div>
+      <DataTable fill sortable groups columns={m.columns} rows={filtered}
+        topRows={[{ cells: m.total }].concat(shownRow ? [shownRow] : [])} bottomRows={specials.map(r => ({ cells: r }))}
+        rowMuted={rowMuted} rowTitle={rowTitle} emptyText={'No ' + noun + ' match these filters'} resetKey={[ql, status, cat, mgr].join('|')} />
     </div>
   )
 }
 
+// ---------- page ----------
 export default function ManagerEbitdaDashboard() {
-  const [view, setView] = useState('report')
-  const [month, setMonth] = useState('combined')
+  const [params, setParams] = useSearchParams()
+  const view = VIEWS.some(v => v.key === params.get('view')) ? params.get('view') : 'report'
+  const month = DEFAULT_MONTHS.some(m => m.key === params.get('month')) ? params.get('month') : 'combined'
+  const setUrl = useCallback(patch => {
+    const next = new URLSearchParams(params)
+    Object.entries(patch).forEach(([k, v]) => (v ? next.set(k, v) : next.delete(k)))
+    setParams(next, { replace: true })
+  }, [params, setParams])
+  const setView = v => setUrl({ view: v === 'report' ? null : v })
+  const setMonth = mo => setUrl({ month: mo === 'combined' ? null : mo })
+
   const cached = getSession(cacheKey(month))
   const [data, setData] = useState(cached ? cached.data : null)
   const [loading, setLoading] = useState(!cached)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState(null)
   const [slackOpen, setSlackOpen] = useState(false)
-  const busy = useRef(false)
+  const [tabMeta, setTabMeta] = useState({})
+  const [reloadToken, setReloadToken] = useState(0)
+  const reqId = useRef(0)
+  useTableCss()
 
-  const load = useCallback(async (quiet) => {
-    if (busy.current) return null
-    busy.current = true
+  const load = useCallback(async quiet => {
+    const id = ++reqId.current
     if (quiet) setRefreshing(true)
     try {
-      const d = await fetchView(month)
+      const d = await postView({ month })
+      if (id !== reqId.current) return null // a newer request (another month) owns the screen
       setData(d); setError(null); setSession(cacheKey(month), d)
       return d
     } catch (e) {
-      setError(e.message || String(e))
+      if (id === reqId.current) setError(e.message || String(e))
       return null
     } finally {
-      busy.current = false
-      setLoading(false); setRefreshing(false)
+      if (id === reqId.current) { setLoading(false); setRefreshing(false) }
     }
   }, [month])
 
-  // Switching the view shows its last read straight away (or the skeleton the first time), then re-reads the sheets.
+  // Switching the month shows its last read straight away (or a skeleton the first time), then re-reads the sheet.
   useEffect(() => {
     const c = getSession(cacheKey(month))
     setData(c ? c.data : null); setLoading(!c); setError(null)
     load(!!c)
   }, [load]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openSlack = () => setSlackOpen(true)
-
-  const monthPicker = (
-    <div style={{ display: 'inline-flex', border: '0.5px solid ' + C.border, borderRadius: 8, overflow: 'hidden' }}>
-      {((data && data.months) || DEFAULT_MONTHS).map(m => (
-        <button key={m.key} onClick={() => setMonth(m.key)} disabled={refreshing && m.key !== month}
-          style={{ padding: '6px 12px', fontSize: 12, fontWeight: 700, border: 'none', cursor: 'pointer', fontFamily: FONT, background: month === m.key ? '#1F3C84' : 'var(--card)', color: month === m.key ? '#fff' : C.muted }}>
-          {m.label}
-        </button>
-      ))}
-    </div>
-  )
+  const onMeta = useCallback(m => setTabMeta(prev => ({ ...prev, ...m })), [])
 
   const buildContext = useCallback(() => ({ messages: (data && data.messages) || [], messagesNov: (data && data.messagesNov) || null }), [data])
   const captureFiles = useCallback(async () => ({ pngBase64: null, pixelRatio: null, csv: null }), [])
 
-  const shell = children => (
+  const isReport = view === 'report'
+  const readAt = isReport ? (data && data.readAt) : tabMeta.readAt
+  const busy = isReport ? refreshing || loading : !!tabMeta.busy
+  const refresh = () => (isReport ? load(true) : setReloadToken(t => t + 1))
+  const months = (data && data.months) || DEFAULT_MONTHS
+
+  return (
     <div className="lq-page-shell" style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: C.bg, fontFamily: FONT }}>
       <Sidebar />
-      {children}
-    </div>
-  )
-
-  const viewSwitch = (
-    <div style={{ display: 'inline-flex', border: '0.5px solid ' + C.border, borderRadius: 8, overflow: 'hidden' }}>
-      {VIEWS.map(v => (
-        <button key={v.key} onClick={() => setView(v.key)}
-          style={{ padding: '6px 12px', fontSize: 12, fontWeight: 700, border: 'none', cursor: 'pointer', fontFamily: FONT, background: view === v.key ? '#1F3C84' : 'var(--card)', color: view === v.key ? '#fff' : C.muted }}>
-          {v.label}
-        </button>
-      ))}
-    </div>
-  )
-
-  if (view !== 'report') {
-    return shell(
-      <div style={{ margin: '12px 14px 0', borderRadius: 14, border: '1px solid #EEF1F6', boxShadow: '0 1px 3px rgba(31,60,132,0.06)', flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
-        <div style={{ background: 'var(--card)', borderBottom: '0.5px solid ' + C.border, padding: '10px 28px', minHeight: 56, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexShrink: 0, flexWrap: 'wrap' }}>
-          <div>
-            <p style={{ fontSize: 10.5, color: C.muted, margin: 0, letterSpacing: '0.05em', textTransform: 'uppercase' }}>B2C / Manager EBITDA</p>
-            <h1 style={{ fontSize: 18, fontWeight: 800, color: C.text, margin: '2px 0 0', letterSpacing: '-0.4px' }}>{view === 'person' ? 'Person EBITDA' : 'Manager EBITDA by month'}</h1>
+      <div style={{ margin: '12px 14px 0', borderRadius: 14, border: '1px solid #EEF1F6', boxShadow: '0 1px 3px rgba(31,60,132,0.06)', flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0, background: C.bg }}>
+        <div style={{ background: 'var(--card)', borderBottom: '0.5px solid ' + C.border, padding: '10px 24px 0', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', minHeight: 44 }}>
+            <div>
+              <p style={{ fontSize: 10.5, color: C.muted, margin: 0, letterSpacing: '0.05em', textTransform: 'uppercase' }}>B2C / Manager EBITDA</p>
+              <h1 style={{ fontSize: 18, fontWeight: 800, color: C.text, margin: '2px 0 0', letterSpacing: '-0.4px' }}>Manager EBITDA</h1>
+            </div>
+            <div className="lq-header-controls" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, color: C.muted, whiteSpace: 'nowrap' }} aria-live="polite">
+                {busy ? 'Reading the sheet…' : readAt ? 'Read from sheet at ' + new Date(readAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}
+              </span>
+              <Button onClick={refresh} disabled={busy} size="sm">{busy ? 'Refreshing' : 'Refresh'}</Button>
+              {isReport && <Button size="sm" variant="secondary" onClick={() => setSlackOpen(true)} disabled={!data} icon={<SlackIcon size={13} />}>Send to Slack</Button>}
+            </div>
           </div>
-          <div className="lq-header-controls" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>{viewSwitch}</div>
-        </div>
-        <div style={{ flex: 1, overflow: 'auto', padding: 20 }}>
-          <TabView key={view} kind={view} />
-        </div>
-      </div>
-    )
-  }
-
-  if (loading) return shell(<div style={{ flex: 1, overflow: 'auto' }}><DashboardSkeleton /></div>)
-
-  if (!data) {
-    return shell(
-      <div style={{ flex: 1, overflow: 'auto', padding: 28 }}>
-        <div style={{ padding: '10px 14px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12.5, maxWidth: 560 }}>
-          {"Couldn't load Manager EBITDA: " + error}
-        </div>
-        <div style={{ marginTop: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>{viewSwitch}{monthPicker}<Button size="sm" onClick={() => load(false)}>Try again</Button></div>
-      </div>
-    )
-  }
-
-  const sheet = data.sheet || {}
-  const totals = data.totals || {}
-  const readAt = data.readAt ? new Date(data.readAt) : null
-  const reconOk = sheet.recon && sheet.recon.rows.every(r => typeof r[r.length - 1] !== 'number' || Math.abs(r[r.length - 1]) < 1)
-
-  return shell(
-    <div style={{ margin: '12px 14px 0', borderRadius: 14, border: '1px solid #EEF1F6', boxShadow: '0 1px 3px rgba(31,60,132,0.06)', flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
-      <div style={{ background: 'var(--card)', borderBottom: '0.5px solid ' + C.border, padding: '10px 28px', minHeight: 56, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexShrink: 0, flexWrap: 'wrap' }}>
-        <div>
-          <p style={{ fontSize: 10.5, color: C.muted, margin: 0, letterSpacing: '0.05em', textTransform: 'uppercase' }}>B2C / Manager EBITDA</p>
-          <h1 style={{ fontSize: 18, fontWeight: 800, color: C.text, margin: '2px 0 0', letterSpacing: '-0.4px' }}>Manager EBITDA</h1>
-        </div>
-        <div className="lq-header-controls" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          {viewSwitch}
-          {readAt && <span style={{ fontSize: 10.5, color: C.muted, whiteSpace: 'nowrap' }}>Read from sheet {readAt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}{refreshing ? '…' : ''}</span>}
-          {monthPicker}
-          <Button onClick={() => load(true)} disabled={refreshing} size="sm">{refreshing ? 'Refreshing' : 'Refresh'}</Button>
-          <Button size="sm" variant="secondary" onClick={openSlack} icon={<SlackIcon size={13} />}>Send to Slack</Button>
-        </div>
-      </div>
-
-      <SlackReportPanel
-        open={slackOpen}
-        onClose={() => setSlackOpen(false)}
-        versions={REPORT_VERSIONS}
-        buildContext={buildContext}
-        captureFiles={captureFiles}
-        dashboardId="ceo_b2c_manager_ebitda"
-        filename="manager-ebitda"
-        rowCount={totals.managers || 0}
-      />
-
-      <div style={{ flex: 1, overflow: 'auto', padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
-        {error && (
-          <div style={{ padding: '8px 12px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12 }}>
-            Could not refresh just now ({error}). Showing the last read.
+          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginTop: 6 }}>
+            <div role="tablist" aria-label="View" style={{ display: 'flex' }}>
+              {VIEWS.map(v => <button key={v.key} role="tab" className="ebt-tab" aria-selected={view === v.key} title={v.hint} onClick={() => setView(v.key)}>{v.label}</button>)}
+            </div>
+            {isReport && (
+              <div style={{ display: 'flex', gap: 6, paddingBottom: 8 }} role="group" aria-label="Month">
+                {months.map(mo => <button key={mo.key} className="ebt-chip" aria-pressed={month === mo.key} onClick={() => setMonth(mo.key)}>{mo.label}</button>)}
+              </div>
+            )}
           </div>
-        )}
-        {(sheet.summary || []).length > 0 && (
-          <div style={{ fontSize: 12.5, color: C.muted, lineHeight: 1.5 }}>
-            {data.dateLabel ? <strong style={{ color: C.text }}>{data.dateLabel}. </strong> : null}
-            {sheet.summary.join(' ')}
+        </div>
+
+        <SlackReportPanel
+          open={slackOpen}
+          onClose={() => setSlackOpen(false)}
+          versions={REPORT_VERSIONS}
+          buildContext={buildContext}
+          captureFiles={captureFiles}
+          dashboardId="ceo_b2c_manager_ebitda"
+          filename="manager-ebitda"
+          rowCount={(data && data.totals && data.totals.managers) || 0}
+        />
+
+        {isReport ? (
+          <div style={{ flex: 1, overflow: 'auto', padding: 20 }}>
+            {loading && !data ? <DashboardSkeleton />
+              : !data ? (
+                <div style={{ padding: '10px 14px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12.5, maxWidth: 560 }}>
+                  {"Couldn't load Manager EBITDA: " + error} <Button size="sm" onClick={() => load(false)}>Try again</Button>
+                </div>
+              ) : <ReportView data={data} error={error} month={month} />}
           </div>
-        )}
-
-        {sheet.consolidated && (
-          <Card title="Team-wise view">
-            <SheetTable header={sheet.consolidated.header} rows={sheet.consolidated.rows} boldLast ebitdaCol={sheet.consolidated.header.length - 1} />
-          </Card>
-        )}
-
-        {sheet.seniorManagers && sheet.seniorManagers.rows.length > 0 && (
-          <Card title={sheet.seniorManagers.title}>
-            {(() => {
-              // Columns follow the sheet header: Combined adds "EBITDA November" before "EBITDA Combined".
-              const h = sheet.seniorManagers.header.map(x => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase())
-              const mi = h.indexOf('managers')
-              const ei = h.indexOf('ebitda combined') >= 0 ? h.indexOf('ebitda combined') : (h.indexOf('ebitda') >= 0 ? h.indexOf('ebitda') : 13)
-              return <SheetTable header={sheet.seniorManagers.header} rows={sheet.seniorManagers.rows.concat([sheet.seniorManagers.titleRow.map((v, i) => (i === 0 ? 'Total' : i === mi ? '' : v))])} boldLast ebitdaCol={ei} />
-            })()}
-          </Card>
-        )}
-
-        {(sheet.teams || []).filter(t => t.rows && t.rows.length).map(t => (
-          <Card key={t.key} title={t.title}>
-            <SheetTable header={t.header} rows={t.rows} ebitdaCol={t.header.length - 1} />
-          </Card>
-        ))}
-
-        {sheet.difference && sheet.difference.rows.length > 0 && (
-          <Card title={sheet.difference.title}>
-            <SheetTable header={sheet.difference.header} rows={sheet.difference.rows} ebitdaCol={sheet.difference.header.length - 1} />
-          </Card>
-        )}
-
-        {sheet.recon && (
-          <Card title={'Reconciliation with Team Mapping' + (reconOk ? ' (all zero)' : ' (check)')}>
-            <SheetTable header={sheet.recon.header} rows={sheet.recon.rows} />
-          </Card>
+        ) : (
+          <div style={{ flex: 1, minHeight: 0, padding: '16px 20px 16px', display: 'flex', flexDirection: 'column', overflow: 'auto' }}>
+            <TabView key={view} kind={view} reloadToken={reloadToken} onMeta={onMeta} />
+          </div>
         )}
       </div>
     </div>
