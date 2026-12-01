@@ -1519,3 +1519,11 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Checked: Team Mapping totals unchanged, reconciliation 0, Quantum October / November / Combined read correctly. When the live sheet moves to January, point the December part at a December copy. How It Works (live) rows 174-176.
 - Follow-up (owner): Person EBITDA sorted by Combined EBITDA, highest first. Checks still 0. How It Works (live) row 177.
 - Follow-up (owner): Person EBITDA EBITDA columns (G, J, M, P) get pastel conditional colours: green above 0, rose below 0. How It Works (live) row 178.
+
+## 92. 1 Dec 2026: Person EBITDA gets revenue split, real managers and a Note column
+
+- SR / AC / VAS revenue columns before Total revenue for October, November, December and Combined (29 columns).
+- Manager is never NA: Reporting To NA is replaced by the actual manager (Manager Employee No -> name, else Managers Manager Name; "Top (no manager)" for the four people with neither). Revenue Adjustments rows show the manager they are counted under.
+- Note column: typed note first (new `'Team Mapping'!AG` for people, new `'Revenue Adjustments'!K` for adjustment rows), else "Left <DOE>", "Senior manager (own row)", "Reporting To NA" or "Moved from <October manager>". Short notes filled for the known leavers and every current adjustment row.
+- Standing rule: every leaver / NA / move / Revenue Adjustment change also updates that person's note.
+- Checks: October 0, November 0. Team totals by Manager now group people under their real manager, so a team total here can differ from the report for teams with leavers (the report keeps those in Difference). How It Works (live) row 179.
