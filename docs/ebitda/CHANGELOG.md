@@ -1496,3 +1496,9 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - An SR deposit under a manager's second (Student Portal) email now matches via Team Mapping column AF.
 - A new joiner not yet in Team Mapping: their AC sales added under their LeadSquared manager via a new Revenue Adjustments row.
 - Checked: reconciliation 0 on November and Combined, senior manager totals = team totals. Details in How It Works (live) row 171.
+
+## 89. 1 Dec 2026: November workbook created
+
+- "Manager and SM-level EBITDA - November" (ID `1P7iawHCsJWO3cXkwadEiP4KnVSbNybHXQjjV34xrjN8`), a copy of the live workbook, same as the October copy on 3 Nov. Keeps S1 = 2026-11 and the November SR query; Allow access given for its October and CIB links.
+- Checked: its November total row equals the live workbook's, reconciliation 0, its Combined reads October.
+- Live workbook not yet switched to December. Next: Finance's "Dec Live 2026" CIB tab, then switch the live sheet (S1 blank, SR query live line, tab "EBITDA - December", an "EBITDA - November" tab reading the November copy, Combined Oct + Nov + Dec) together with the Quantum change (December in the picker, November view from the copy).
