@@ -3374,6 +3374,50 @@ async function handleSlackEditBotMessage(req, res) {
   // copyBlocksFrom {channel, ts}: replace the whole content of the target message with another bot message's blocks
   // (the corrected version, posted to the sandbox first). Both must be the bot's own messages.
   const copyFrom = req.body?.copyBlocksFrom && typeof req.body.copyBlocksFrom === 'object' ? req.body.copyBlocksFrom : null
+  // replaceWith {text, blocks, threadPng?}: replace the whole content of a bot post with the given blocks (e.g. the
+  // corrected report straight from ebitda_manager_view), and, when threadPng {base64, name, title} is given, upload
+  // that picture into the post's thread and then delete the bot's old replies (and their files) there.
+  const repl = req.body?.replaceWith && typeof req.body.replaceWith === 'object' ? req.body.replaceWith : null
+  if (repl) {
+    if (!/^[CG][A-Z0-9]{8,}$/.test(channel) || !/^\d+\.\d+$/.test(ts)) return res.status(400).json({ error: 'channel and ts are required' })
+    const blocks = Array.isArray(repl.blocks) ? repl.blocks : null
+    const png = repl.threadPng && typeof repl.threadPng === 'object' && repl.threadPng.base64 ? repl.threadPng : null
+    if (!blocks && !png) return res.status(400).json({ error: 'replaceWith needs blocks and/or threadPng' })
+    const sget = async (method, params) => (await fetch('https://slack.com/api/' + method + '?' + new URLSearchParams(params).toString(), { headers: { Authorization: `Bearer ${token}` } })).json()
+    const spost = async (method, params) => (await fetch('https://slack.com/api/' + method, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(params).toString() })).json()
+    try {
+      const auth = await sget('auth.test', {})
+      const rep = await sget('conversations.replies', { channel, ts, limit: '100' })
+      if (!rep.ok) return res.status(404).json({ error: 'message not found: ' + (rep.error || '') })
+      const msgs = rep.messages || []
+      const parent = msgs[0]
+      if (!parent || parent.ts !== ts) return res.status(404).json({ error: 'message not found' })
+      if (parent.user !== auth.user_id) return res.status(403).json({ error: 'Not a bot message' })
+      const oldReplies = msgs.slice(1).filter(m => m.user === auth.user_id)
+      if (dryRun) return res.status(200).json({ ok: true, dryRun: true, parentText: String(parent.text || '').slice(0, 120), oldBlocks: (parent.blocks || []).length, newBlocks: blocks ? blocks.length : null, oldBotReplies: oldReplies.length, oldFiles: oldReplies.reduce((a, m) => a + (m.files || []).length, 0), otherReplies: msgs.length - 1 - oldReplies.length, newPicture: png ? String(png.name || '') : null })
+      if (blocks) await slackUpdateBlocks(token, channel, ts, String(repl.text || parent.text || 'Report'), blocks)
+      let uploaded = false, deletedReplies = 0, deletedFiles = 0
+      if (png) {
+        const f = await slackUploadFile(token, {
+          filename: String(png.name || 'image').replace(/[^a-z0-9._-]+/gi, '-') + '.png',
+          buffer: Buffer.from(png.base64, 'base64'),
+          title: String(png.title || png.name || 'Image').slice(0, 120),
+        })
+        await slackCompleteUpload(token, { files: [f], channel, threadTs: ts, initialComment: null })
+        uploaded = true
+        // Only after the fresh picture is in: remove the bot's old replies (pictures) in this thread.
+        for (const m of oldReplies) {
+          for (const file of (m.files || [])) { const d = await spost('files.delete', { file: file.id }); if (d.ok) deletedFiles++ }
+          const d = await spost('chat.delete', { channel, ts: m.ts })
+          if (d.ok || d.error === 'message_not_found') deletedReplies++
+        }
+      }
+      await logReport({ report_type: 'slack edit bot message (replace content' + (png ? ' + thread picture' : '') + ')', recipients: ['slack:' + channel], status: 'sent', triggered_by: me.email })
+      return res.status(200).json({ ok: true, updatedBlocks: !!blocks, uploaded, deletedReplies, deletedFiles })
+    } catch (e) {
+      return res.status(500).json({ error: e.message })
+    }
+  }
   if (copyFrom) {
     if (!/^[CG][A-Z0-9]{8,}$/.test(channel) || !/^\d+\.\d+$/.test(ts) || !/^[CG][A-Z0-9]{8,}$/.test(String(copyFrom.channel || '')) || !/^\d+\.\d+$/.test(String(copyFrom.ts || ''))) return res.status(400).json({ error: 'channel, ts and copyBlocksFrom {channel, ts} are required' })
     try {
