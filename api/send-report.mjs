@@ -2277,6 +2277,47 @@ async function tryB2CDirectPost({ data, cfg, built, throughDate, dailyVersionId,
 
 // Posts the review copy of each built B2C job to the sandbox with Approve / Disapprove buttons
 // (the image threaded under it). Shared by the Daily Report endpoint and the Slack trigger.
+// Admin-only: re-posts ONLY the B2C Cash Flow report (table, picture threaded under it) to the
+// approval destination. For when Finance corrects the Cash Flow after the Daily Report already went
+// out and the old Cash Flow posts were deleted. Runs the same sheet checks first and posts nothing if
+// any fail. { dryRun: true } returns the checks and messages without posting.
+async function handleB2CCashflowResend(req, res) {
+  const { getSessionUser } = await import('../lib/auth.mjs')
+  const me = getSessionUser(req)
+  if (!me) return res.status(401).json({ error: 'Not signed in' })
+  if (me.role !== 'admin') return res.status(403).json({ error: 'Admin only' })
+  try {
+    const data = await fetchB2CDataSafe()
+    if (!data || data.configured === false) return res.status(500).json({ error: 'B2C sheet is not configured.' })
+    const cfg = await getReportConfig()
+    const dvId = (B2C_DAILY_REPORT_VERSIONS.find(v => v.scheduled) || B2C_DAILY_REPORT_VERSIONS[0]).id
+    const built = await buildB2CDailyMessages(data, cfg, null, dvId)
+    const job = built.find(j => j.statement === 'cashflow')
+    const checks = await runB2CDailyChecks(data, null, dvId).catch(e => ({ ok: false, problems: ['Checks could not run: ' + e.message] }))
+    const hook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), { allowGuarded: true })
+    if (req.body && req.body.dryRun) return res.status(200).json({ ok: true, dryRun: true, checks, destination: hook.label, messages: job && job.messages, hasImage: !!(job && job.image) })
+    if (!checks.ok) return res.status(409).json({ error: 'Checks failed, nothing posted.', checks })
+    if (!job || hook.mode !== 'bot' || !hook.channel) return res.status(500).json({ error: 'Cash Flow report or destination not available.' })
+    let parentTs = null
+    for (const m of job.messages) {
+      const ts = await slackPostReportMessage(hook.token, hook.channel, m)
+      if (!parentTs) parentTs = ts
+    }
+    let imageOk = false
+    if (job.image && parentTs) {
+      const files = [await slackUploadFile(hook.token, {
+        filename: job.image.filename + '.png', buffer: Buffer.from(job.image.pngBase64, 'base64'), title: 'Cash Flow statement',
+      })]
+      await slackCompleteUpload(hook.token, { files, channel: hook.channel, threadTs: parentTs })
+      imageOk = true
+    }
+    await logReport({ report_type: 'b2c cashflow report (resend)', recipients: ['slack:' + (hook.label || '?')], status: 'sent', triggered_by: me.email })
+    return res.status(200).json({ ok: true, destination: hook.label, channel: hook.channel, parentTs, imageInThread: imageOk, checks })
+  } catch (e) {
+    return res.status(500).json({ error: e.message })
+  }
+}
+
 async function postB2CReviewCopies(built, hook, approvalLabel) {
   const posted = []
   for (const job of built) {
@@ -3737,6 +3778,9 @@ export default async function handler(req, res) {
   }
   if ((req.body?.type || req.query?.type) === 'slack_edit_bot_message') {
     return handleSlackEditBotMessage(req, res)
+  }
+  if ((req.body?.type || req.query?.type) === 'b2c_cashflow_resend') {
+    return handleB2CCashflowResend(req, res)
   }
   if ((req.body?.type || req.query?.type) === 'slack_delete_bot_messages') {
     return handleSlackDeleteBotMessages(req, res)
