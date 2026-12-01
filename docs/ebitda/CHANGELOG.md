@@ -1507,3 +1507,13 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 
 - `OCT 2026 · Manager EBITDA (final)` (ID `19jiItg-r5iveLGPjtZrZsIUI4OvQIK03A4PLNLUfZik`), `NOV 2026 · Manager EBITDA` (ID `1P7iawHCsJWO3cXkwadEiP4KnVSbNybHXQjjV34xrjN8`), `LIVE · Manager EBITDA (current month)` (ID `1TVEjyPeKq7BN2B3hdgwm5xUV9lykknY8DuJkhjuWles`).
 - Links and Quantum use IDs, so nothing else changed; Quantum October / November / Combined re-checked, reconciliation 0.
+
+## 91. 1 Dec 2026: live workbook cleanup, Cost Sources and Person EBITDA tabs
+
+- Backup copy made first (`BACKUP 1 Dec 2026 (before cleanup) · LIVE Manager EBITDA`, ID `1fc5cLAbW5firGGdZHAbZmTekcTDMps6Un_u-YL8-ijw`).
+- Deleted hidden tabs Explain - Person and FAQ (nothing read them). Offline mapping kept and unhidden (offline team reporting record, no formula reads it).
+- `'Mapping +People Costs'`: old September pivot and empty rows removed; team salaries now rows 13-59, shared-cost workings rows 1-10 with plain labels. Team Mapping U / V formulas moved with the rows automatically.
+- `'PnL Import'`: old rough workings cleared (V2:Z8, W11:Z21, T22:Z40); U3:U13, U18, AA3:AA5 and the P&L import kept. U2 label and `'EBITDA - November'!A2` note corrected (corp salary / overheads are October actuals; rent and offline centre costs are September figures).
+- New first tab **Cost Sources**: each revenue and cost line with this month's amount, whose data, which month's figure, how it is split, and a link.
+- New tab **Person EBITDA**: per person revenue / cost / EBITDA for October (October workbook), November (November workbook), December (live, shows once S17 is December 2026) and Combined. Same rule as the reconciliation (4 categories + Revenue Adjustments rows); row 3 checks totals against each month's reconciliation (October 0, November 0).
+- Checked: Team Mapping totals unchanged, reconciliation 0, Quantum October / November / Combined read correctly. When the live sheet moves to January, point the December part at a December copy. How It Works (live) rows 174-176.
