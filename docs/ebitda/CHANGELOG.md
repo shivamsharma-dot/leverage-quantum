@@ -1574,3 +1574,9 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 
 - The one person left in the "not in a manager's team" block (a senior manager with Reporting To NA) had his own November VAS sale there. Owner: count it under the VAS team's manager, the only VAS team and the manager under his line (same rule as the October sales moved for another senior manager). Revenue Adjustments row 14, revenue only, in the live and November workbooks; notes in K14 and Team Mapping AG.
 - The block is now empty; November total unchanged; reconciliation 0 in both workbooks. How It Works (live) row 189.
+
+## 100. 1 Dec 2026: Combined view shows each month beside the combined figures
+
+- Manager EBITDA page, Team report, Combined: every table (teams, senior managers, each team, difference) now has Oct revenue, Oct cost, Nov revenue, Nov cost and EBITDA October next to EBITDA November and EBITDA Combined (all three EBITDA columns pinned right). KPI strip adds EBITDA October.
+- November comes from its own tab (matched by row name; API sends `latestSheet` with the Combined view); October = Combined minus November, so the October moves stay included. October / November single views unchanged.
+- Tested locally (every row: revenue minus cost equals EBITDA for both months; totals equal the month tabs), then deployed and re-checked live.
