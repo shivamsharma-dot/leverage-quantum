@@ -1559,3 +1559,13 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 
 - EB1 (Manager EBITDA) is back to exactly the Combined format sent up to 30 Nov. The format sent on 1 Dec (two extra latest-month columns) is a new version, EB2 (`src/lib/ebitdaManagerReportVersionV2.js`), shown first in Send to Slack. The server builds both from one read (`messages` = EB1, `messagesNov` = EB2, separate parses so EB1's pictures keep the old columns). Single-month views: the two are the same.
 - Manager EBITDA page: a switch for Team report / Manager EBITDA / Person EBITDA. The last two show the live workbook tabs of the same names (month bands, totals row, search, sortable; all-blank columns hidden). Same access as the page. Checked live: totals equal the reports. How It Works (live) row 187.
+
+## 98. 1 Dec 2026: Manager EBITDA page polish and bug fixes (tested locally first)
+
+- One shared table for every view: name column pinned left, EBITDA columns pinned right (always visible), shadows show when content is scrolled under them, EBITDA cells tinted, zeros dimmed, "-0" no longer shown, hover highlight, tabular numbers.
+- Team report: KPI strip, "Jump to" links, total row on every team table, senior-manager "Managers" column moved next to the name, reconciliation headers filled in, sheet-only notes (row numbers, tab names) removed from the page.
+- Manager / Person views: TOTAL row (and a "Shown" row when filtering) stay under the header while scrolling; status pills; greyed rows for people not active / managers with no team now; the "(not in a manager's team)" row pinned at the bottom; search ("/" to focus, Esc to clear), status chips, category and manager filters, sort with blanks last, list returns to the top on every sort or filter, CSV download of what is shown; empty December columns hidden; month bands shortened ("Combined").
+- Bugs fixed: greyed rows made the pinned cell see-through while scrolling; list stayed mid-way after sort/filter; toolbar wrapped; phone width squeezed the table.
+- Layout: tab bar for the three views, month chips only on the Team report, view and month kept in the URL.
+- Speed: the page now reads the tables without the Slack pictures; Send to Slack re-reads the sheet with pictures right before the preview opens, so a send always uses the latest read.
+- Tested on a local copy of the page with today's sheet data (all views, scroll, filters, sort, CSV, phone width), then deployed and re-checked live.
