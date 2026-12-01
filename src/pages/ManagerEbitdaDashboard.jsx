@@ -71,6 +71,15 @@ const TABLE_CSS = `
 .ebt .ebt-sr0 { border-left: 0.5px solid var(--border, #E2E8F0); }
 .ebt[data-r="1"] .ebt-sr0 { box-shadow: -10px 0 12px -10px rgba(15,23,42,0.35); }
 .ebt th.ebt-sort { cursor: pointer; user-select: none; }
+.ebt tr.ebt-click { cursor: pointer; }
+.ebt thead th { position: relative; }
+.ebt .ebt-rz { position: absolute; top: 0; right: 0; width: 8px; height: 100%; cursor: col-resize; z-index: 2; }
+.ebt .ebt-rz::after { content: ''; position: absolute; top: 25%; bottom: 25%; right: 3px; width: 2px; border-radius: 2px; background: transparent; }
+.ebt th:hover .ebt-rz::after { background: #CBD5E1; }
+.ebt .ebt-rz:hover::after { background: #1C9FD4 !important; }
+.ebt tr.ebt-click > td.ebt-sl { color: #1F3C84; text-decoration: underline; text-decoration-color: rgba(31,60,132,0.25); text-underline-offset: 3px; }
+.ebt tr.ebt-click:hover > td.ebt-sl { text-decoration-color: #1F3C84; }
+.ebt tr.ebt-click:focus-visible { outline: 2px solid #1C9FD4; outline-offset: -2px; }
 .ebt th.ebt-sort:hover { color: #1F3C84 !important; }
 .ebt-note { display: inline-block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .ebt-chip { padding: 5px 11px; font-size: 12px; font-weight: 700; border: 0.5px solid var(--border, #E2E8F0); background: var(--card); color: #64748B; cursor: pointer; border-radius: 999px; font-family: inherit; }
@@ -121,7 +130,7 @@ const STATUS_PILL = s => {
  * columns: [{ i, label, kind: 'name'|'text'|'num'|'ebitda'|'status'|'note'|'muted', group, groupStart, pin }]
  * rows:    arrays (source rows). topRows / bottomRows: [{ cells, label, tone }] drawn bold, never sorted.
  */
-function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, groups, rowMuted, rowTitle, fill, maxHeight, emptyText, resetKey }) {
+function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, groups, rowMuted, rowTitle, fill, maxHeight, emptyText, resetKey, onRowClick, canClick }) {
   useTableCss()
   const narrow = useNarrow()
   const pinW = narrow ? PIN_W_NARROW : PIN_W
@@ -131,6 +140,24 @@ function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, gro
   const [tops, setTops] = useState([])
   const [edge, setEdge] = useState({ l: false, r: false })
   const [sort, setSort] = useState(null)
+  const [widths, setWidths] = useState({}) // column source index -> px, set by dragging a header's right edge
+  const startResize = (e, c) => {
+    e.preventDefault(); e.stopPropagation()
+    const th = e.currentTarget.parentElement
+    const x0 = e.clientX, w0 = th.getBoundingClientRect().width
+    const move = ev => setWidths(w => ({ ...w, [c.i]: Math.max(70, Math.min(900, Math.round(w0 + ev.clientX - x0))) }))
+    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); document.body.style.cursor = '' }
+    window.addEventListener('mousemove', move); window.addEventListener('mouseup', up); document.body.style.cursor = 'col-resize'
+  }
+  const fitColumn = (e, c) => {
+    e.preventDefault(); e.stopPropagation()
+    // Longest text in this column, measured with the table's own font.
+    const ctx = document.createElement('canvas').getContext('2d')
+    ctx.font = '400 12.5px ' + FONT
+    const all = rows.concat(topRows.map(r => r.cells))
+    const longest = all.reduce((a, r) => Math.max(a, ctx.measureText(isBlank(r[c.i]) ? '' : String(r[c.i])).width), ctx.measureText(String(c.label).toUpperCase()).width)
+    setWidths(w => (w[c.i] ? { ...w, [c.i]: undefined } : { ...w, [c.i]: Math.min(900, Math.ceil(longest) + 28) }))
+  }
   const measure = useCallback(() => {
     const el = box.current
     if (!el) return
@@ -178,6 +205,7 @@ function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, gro
 
   const headBase = { padding: '9px 10px', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: C.muted, borderBottom: '1px solid ' + C.border, background: 'var(--card)' }
   const stickyFor = (c, isHead) => {
+    if (widths[c.i] && !c.pin) return { width: widths[c.i], minWidth: widths[c.i], maxWidth: widths[c.i], overflow: 'hidden', textOverflow: 'ellipsis', ...(c.kind === 'name' ? { position: 'sticky', left: 0, zIndex: isHead ? 5 : 2 } : {}) }
     if (c.kind === 'name') return { position: 'sticky', left: 0, zIndex: isHead ? 5 : 2, minWidth: narrow ? 140 : 170, maxWidth: narrow ? 150 : 260, overflow: 'hidden', textOverflow: 'ellipsis' }
     if (c.pin) return { position: 'sticky', right: rightOf(c), zIndex: isHead ? 5 : 2, width: pinW, minWidth: pinW, maxWidth: pinW }
     return {}
@@ -197,7 +225,7 @@ function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, gro
     }
     let content
     if (c.kind === 'status') content = STATUS_PILL(v)
-    else if (c.kind === 'note' || c.kind === 'muted') content = <span className="ebt-note" title={isBlank(v) ? '' : String(v)}>{isBlank(v) ? '' : String(v)}</span>
+    else if (c.kind === 'note' || c.kind === 'muted') content = <span className="ebt-note" style={widths[c.i] ? { maxWidth: widths[c.i] - 20 } : undefined} title={isBlank(v) ? '' : String(v)}>{isBlank(v) ? '' : String(v)}</span>
     else content = num ? fmtNum(v) : isBlank(v) ? '' : String(v)
     if (c.kind === 'name') return <td key={c.i} className={classFor(c)} style={st} title={isBlank(v) ? '' : String(v)}>{content}</td>
     return <td key={c.i} className={classFor(c)} style={st}>{content}</td>
@@ -221,6 +249,9 @@ function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, gro
     if (last && !own && last.c.kind !== 'name' && !last.c.pin && last.label === (c.group || '')) last.span++
     else groupCells.push({ label: c.group || '', span: 1, c })
   })
+  // A pinned column repeats its month band (it must stay labelled while scrolling), so the band just before it with
+  // the same name drops its label instead of showing it twice.
+  groupCells.forEach((g, k) => { if (g.c.pin && g.label) groupCells.slice(0, k).forEach(x => { if (!x.c.pin && x.label === g.label) x.label = '' }) })
 
   return (
     <div ref={box} className="ebt" data-l={edge.l ? '1' : '0'} data-r={edge.r ? '1' : '0'} onScroll={measure}
@@ -245,6 +276,7 @@ function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, gro
                   aria-sort={active ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}
                   style={{ ...headBase, textAlign: c.kind === 'num' || c.kind === 'ebitda' ? 'right' : 'left', color: active ? '#1F3C84' : C.muted, ...groupLine(c), ...stickyFor(c, true) }}>
                   {c.label}{active ? (sort.dir === -1 ? ' ↓' : ' ↑') : ''}
+                  {!c.pin && <span className="ebt-rz" title="Drag to resize; double-click to fit the text" onMouseDown={e => startResize(e, c)} onDoubleClick={e => fitColumn(e, c)} onClick={e => e.stopPropagation()} />}
                 </th>
               )
             })}
@@ -253,7 +285,11 @@ function DataTable({ columns, rows, topRows = [], bottomRows = [], sortable, gro
         <tbody>
           {topRows.map((r, k) => fixedRow(r, 't' + k, k))}
           {sorted.map((r, ri) => (
-            <tr key={ri} className={rowMuted && rowMuted(r) ? 'ebt-muted' : ''} title={rowTitle ? rowTitle(r) : undefined}>
+            <tr key={ri} className={[rowMuted && rowMuted(r) ? 'ebt-muted' : '', onRowClick && (!canClick || canClick(r)) ? 'ebt-click' : ''].join(' ')}
+              title={onRowClick && (!canClick || canClick(r)) ? 'Click to see the coaches' : rowTitle ? rowTitle(r) : undefined}
+              onClick={onRowClick && (!canClick || canClick(r)) ? () => onRowClick(r) : undefined}
+              onKeyDown={onRowClick && (!canClick || canClick(r)) ? e => { if (e.key === 'Enter') onRowClick(r) } : undefined}
+              tabIndex={onRowClick && (!canClick || canClick(r)) ? 0 : undefined}>
               {columns.map(c => cell(c, r[c.i], false))}
             </tr>
           ))}
@@ -319,7 +355,7 @@ function withMonthColumns(header, rows, latestFor, latestHeader, prevLabel, last
 const byName = rows => { const m = new Map(); (rows || []).forEach(r => m.set(norm(r[0]).toLowerCase(), r)); return r => m.get(norm(r[0]).toLowerCase()) || null }
 
 // ---------- Team report view ----------
-function ReportView({ data, error, month }) {
+function ReportView({ data, error, month, onPick }) {
   const sheet = data.sheet || {}
   const latest = month === 'combined' ? data.latestSheet : null
   const monthList = (data.months || DEFAULT_MONTHS).filter(m => m.key !== 'combined')
@@ -379,7 +415,10 @@ function ReportView({ data, error, month }) {
           {(() => {
             const ls = latest && latest.seniorManagers
             const t = table(sm.header, sm.rows, ls && ls.rows, ls && ls.header, sm.titleRow.map((v, i) => (norm(sm.header[i]).toLowerCase() === 'managers' ? '' : v)), ls && ls.titleRow)
-            return <DataTable sortable columns={sheetColumns(t.header)} rows={t.rows} bottomRows={t.total ? [{ cells: t.total, label: 'Total' }] : []} />
+            const mi = sm.header.map(x => norm(x).toLowerCase()).indexOf('managers')
+            const mgrsOf = name => { const src = sm.rows.find(r => norm(r[0]) === name); return src && mi >= 0 ? String(src[mi] || '').split(',').map(norm).filter(Boolean) : [] }
+            return <DataTable sortable columns={sheetColumns(t.header)} rows={t.rows} bottomRows={t.total ? [{ cells: t.total, label: 'Total' }] : []}
+              onRowClick={onPick ? r => { const n = norm(r[0]); onPick({ title: n, managers: mgrsOf(n).length ? mgrsOf(n) : [n], kindLabel: 'Senior manager' }) } : undefined} />
           })()}
         </Section>
       )}
@@ -388,7 +427,8 @@ function ReportView({ data, error, month }) {
           {(() => {
             const lt = latest && (latest.teams || []).find(x => x.key === t.key)
             const tb = table(t.header, t.rows, lt && lt.rows, lt && lt.header, t.titleRow && t.titleRow.length ? t.titleRow : null, lt && lt.titleRow)
-            return <DataTable sortable columns={sheetColumns(tb.header)} rows={tb.rows} bottomRows={tb.total ? [{ cells: tb.total, label: 'Total' }] : []} />
+            return <DataTable sortable columns={sheetColumns(tb.header)} rows={tb.rows} bottomRows={tb.total ? [{ cells: tb.total, label: 'Total' }] : []}
+              onRowClick={onPick ? r => onPick({ title: norm(r[0]), managers: [norm(r[0])], kindLabel: 'Manager, ' + t.key + ' team' }) : undefined} />
           })()}
         </Section>
       ))}
@@ -471,7 +511,7 @@ function csvOf(columns, rows) {
   return [head].concat(rows.map(r => columns.map(c => esc(isNum(r[c.i]) ? Math.round(r[c.i]) : r[c.i])).join(','))).join('\n')
 }
 
-function TabView({ kind, reloadToken, onMeta }) {
+function TabView({ kind, reloadToken, onMeta, onPick }) {
   const key = 'lq_manager_ebitda_tab_v2_' + kind
   const cached = getSession(key)
   const [d, setD] = useState(cached ? cached.data : null)
@@ -606,7 +646,109 @@ function TabView({ kind, reloadToken, onMeta }) {
       </div>
       <DataTable fill sortable groups columns={m.columns} rows={filtered}
         topRows={[{ cells: m.total }].concat(shownRow ? [shownRow] : [])} bottomRows={specials.map(r => ({ cells: r }))}
-        rowMuted={rowMuted} rowTitle={rowTitle} emptyText={'No ' + noun + ' match these filters'} resetKey={[ql, status, cat, mgr].join('|')} />
+        rowMuted={rowMuted} rowTitle={rowTitle} emptyText={'No ' + noun + ' match these filters'} resetKey={[ql, status, cat, mgr].join('|')}
+        onRowClick={kind === 'manager' && onPick ? r => onPick({ title: norm(r[0]), managers: [norm(r[0])], row: r, columns: m.columns, kindLabel: 'Manager' }) : undefined} />
+    </div>
+  )
+}
+
+
+// ---------- Coaches pop-up: a manager's (or senior manager's) people, month by month ----------
+// Built from the Person EBITDA tab. A person shows a month only if they were in one of these managers' teams that
+// month (Team (Oct) / Team (Nov) column, "(Rev. Adj.)" and "(counted under)" included); Combined = those months added.
+const teamOf = v => norm(v).replace(/\s*\((rev\. adj\.|counted under)\)\s*$/i, '').toLowerCase()
+function CoachesModal({ pick, onClose }) {
+  useTableCss()
+  const key = 'lq_manager_ebitda_tab_v2_person'
+  const cached = getSession(key)
+  const [d, setD] = useState(cached ? cached.data : null)
+  const [err, setErr] = useState(null)
+  useEffect(() => {
+    let live = true
+    if (!d) postView({ view: 'person' }).then(x => { if (live) { setD(x); setSession(key, x) } }).catch(e => live && setErr(e.message || String(e)))
+    return () => { live = false }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  const closeRef = useRef(null)
+  useEffect(() => { closeRef.current && closeRef.current.focus() }, [])
+
+  const view = useMemo(() => {
+    const grid = (d && d.grid) || []
+    if (grid.length <= 6) return null
+    const m = gridModel(grid, 'person')
+    const want = new Set(pick.managers.map(x => norm(x).toLowerCase()))
+    const groupsOf = [...new Set(m.columns.map(c => c.group).filter(g => g && !/^combined/i.test(g)))]
+    const teamCol = g => m.columns.find(c => c.group === g && /^team/i.test(c.label))
+    const comb = m.columns.filter(c => /^combined/i.test(c.group))
+    const rows = []
+    const counts = {}
+    m.body.forEach(r => {
+      if (/^\(/.test(norm(r[0]))) return
+      const inMonth = {}
+      groupsOf.forEach(g => { const tc = teamCol(g); inMonth[g] = !!(tc && want.has(teamOf(r[tc.i]))) })
+      if (!groupsOf.some(g => inMonth[g])) return
+      const out = r.slice()
+      groupsOf.forEach(g => {
+        if (!inMonth[g]) m.columns.forEach(c => { if (c.group === g && c.kind !== 'text') out[c.i] = '' })
+        else { const tc = teamCol(g); const t = norm(r[tc.i]); if (!/\((rev\. adj\.|counted under)\)/i.test(t)) counts[g] = (counts[g] || 0) + 1 }
+      })
+      comb.forEach(c => {
+        const same = m.columns.filter(x => x.label === c.label && groupsOf.includes(x.group) && inMonth[x.group])
+        out[c.i] = same.reduce((a, x) => a + (isNum(r[x.i]) ? r[x.i] : 0), 0)
+      })
+      rows.push(out)
+    })
+    const columns = m.columns.filter(c => !/^(manager|email)$/i.test(c.label))
+    const total = []
+    columns.forEach(c => { if (c.kind === 'num' || c.kind === 'ebitda') total[c.i] = rows.reduce((a, r) => a + (isNum(r[c.i]) ? r[c.i] : 0), 0) })
+    // Check against the manager's own row (Manager EBITDA view only).
+    const checks = []
+    if (pick.row && pick.columns) {
+      groupsOf.forEach(g => {
+        const mc = pick.columns.find(c => c.group === g && c.kind === 'ebitda')
+        const pc = columns.find(c => c.group === g && c.kind === 'ebitda')
+        if (mc && pc && isNum(pick.row[mc.i])) checks.push({ g, ok: Math.abs((total[pc.i] || 0) - pick.row[mc.i]) < 2 })
+      })
+    }
+    return { columns, rows, total, counts, groupsOf, checks, statusCol: m.statusCol }
+  }, [d, pick])
+
+  const sub = view ? view.groupsOf.map(g => g + ': ' + (view.counts[g] || 0) + (view.counts[g] === 1 ? ' person' : ' people')).join('   |   ') : ''
+  return (
+    <div role="dialog" aria-modal="true" aria-label={'Coaches of ' + pick.title} onClick={onClose}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+      <div onClick={e => e.stopPropagation()}
+        style={{ background: 'var(--card)', borderRadius: 14, width: 'min(1240px, 96vw)', height: 'min(82vh, 900px)', display: 'flex', flexDirection: 'column', boxShadow: '0 24px 60px rgba(15,23,42,0.28)', overflow: 'hidden', fontFamily: FONT }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, padding: '16px 20px 12px', borderBottom: '0.5px solid ' + C.border }}>
+          <div style={{ minWidth: 0 }}>
+            <p style={{ fontSize: 10.5, color: C.muted, margin: 0, letterSpacing: '0.05em', textTransform: 'uppercase' }}>{pick.kindLabel || 'Team'}</p>
+            <h2 style={{ fontSize: 17, fontWeight: 800, color: C.text, margin: '2px 0 4px' }}>{pick.title}</h2>
+            <div style={{ fontSize: 12, color: C.muted }}>{pick.managers.length > 1 ? 'Managers: ' + pick.managers.join(', ') + '. ' : ''}{sub}</div>
+          </div>
+          <button ref={closeRef} onClick={onClose} aria-label="Close" style={{ border: '0.5px solid ' + C.border, background: 'var(--card)', borderRadius: 8, width: 30, height: 30, cursor: 'pointer', color: C.muted, fontSize: 16, lineHeight: 1, flexShrink: 0 }}>×</button>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, padding: '12px 20px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {err ? <div style={{ padding: '8px 12px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12 }}>{'Could not read the Person EBITDA tab: ' + err}</div>
+            : !view ? <DashboardSkeleton />
+              : (
+                <>
+                  <div style={{ fontSize: 11.5, color: C.muted }}>
+                    {'Each person shows only the months they were in this team. Combined = those months added.'}
+                    {view.checks.length ? ' ' + view.checks.map(c => c.g + (c.ok ? ' matches the manager row' : ' differs from the manager row')).join(', ') + '.' : ''}
+                    {view.checks.some(c => /oct/i.test(c.g)) ? ' The manager row’s Combined can also include October rows moved from managers who left.' : ''}
+                  </div>
+                  <DataTable fill sortable groups columns={view.columns} rows={view.rows}
+                    topRows={[{ cells: view.total, label: 'Total (' + view.rows.length + (view.rows.length === 1 ? ' person)' : ' people)') }]}
+                    rowMuted={r => view.statusCol >= 0 && /^not active/i.test(norm(r[view.statusCol]))}
+                    emptyText="No people found for this team in the Person EBITDA tab" />
+                </>
+              )}
+        </div>
+      </div>
     </div>
   )
 }
@@ -635,6 +777,8 @@ export default function ManagerEbitdaDashboard() {
   const [slackErr, setSlackErr] = useState(null)
   const [tabMeta, setTabMeta] = useState({})
   const [reloadToken, setReloadToken] = useState(0)
+  const [pick, setPick] = useState(null)
+  const closePick = useCallback(() => setPick(null), [])
   const reqId = useRef(0)
   useTableCss()
 
@@ -714,6 +858,7 @@ export default function ManagerEbitdaDashboard() {
           </div>
         </div>
 
+        {pick && <CoachesModal pick={pick} onClose={closePick} />}
         <SlackReportPanel
           open={slackOpen}
           onClose={() => setSlackOpen(false)}
@@ -737,11 +882,11 @@ export default function ManagerEbitdaDashboard() {
                 <div style={{ padding: '10px 14px', borderRadius: 10, background: '#FEF2F2', border: '0.5px solid #FECACA', color: '#B91C1C', fontSize: 12.5, maxWidth: 560 }}>
                   {"Couldn't load Manager EBITDA: " + error} <Button size="sm" onClick={() => load(false)}>Try again</Button>
                 </div>
-              ) : <ReportView data={data} error={error} month={month} />}
+              ) : <ReportView data={data} error={error} month={month} onPick={setPick} />}
           </div>
         ) : (
           <div style={{ flex: 1, minHeight: 0, padding: '16px 20px 16px', display: 'flex', flexDirection: 'column', overflow: 'auto' }}>
-            <TabView key={view} kind={view} reloadToken={reloadToken} onMeta={onMeta} />
+            <TabView key={view} kind={view} reloadToken={reloadToken} onMeta={onMeta} onPick={setPick} />
           </div>
         )}
       </div>
