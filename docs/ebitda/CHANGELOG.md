@@ -1517,3 +1517,4 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - New first tab **Cost Sources**: each revenue and cost line with this month's amount, whose data, which month's figure, how it is split, and a link.
 - New tab **Person EBITDA**: per person revenue / cost / EBITDA for October (October workbook), November (November workbook), December (live, shows once S17 is December 2026) and Combined. Same rule as the reconciliation (4 categories + Revenue Adjustments rows); row 3 checks totals against each month's reconciliation (October 0, November 0).
 - Checked: Team Mapping totals unchanged, reconciliation 0, Quantum October / November / Combined read correctly. When the live sheet moves to January, point the December part at a December copy. How It Works (live) rows 174-176.
+- Follow-up (owner): Person EBITDA sorted by Combined EBITDA, highest first. Checks still 0. How It Works (live) row 177.
