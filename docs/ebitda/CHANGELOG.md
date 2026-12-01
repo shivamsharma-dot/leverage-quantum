@@ -1540,3 +1540,9 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 
 - Owner reversed the 20 Nov decision (section 65): Revenue Adjustments row 13 under her VAS manager, revenue only (no salary or other cost, team size unchanged), in the live and November workbooks. Note in column K.
 - Same day: Finance filled 30 Nov in the P&L, so November marketing rose. Reconciliation 0 in both workbooks; Person and Manager EBITDA checks 0. How It Works (live) row 183.
+
+## 95. 1 Dec 2026: one manager's team merged into another manager's team (owner)
+
+- Owner: a manager reports to another manager, so his whole team is merged into hers. Team Mapping Reporting To changed for him and his team (notes in AG), people-cost rows merged in Mapping +People Costs, his Revenue Adjustments row now counted under her. Same in the November workbook.
+- Combined: two new rows in the October moves table move his October row to her (Net still 0). The October tab and October report are not changed.
+- Totals unchanged; reconciliation 0; Person and Manager EBITDA checks 0; Quantum Combined shows one team. How It Works (live) row 184.
