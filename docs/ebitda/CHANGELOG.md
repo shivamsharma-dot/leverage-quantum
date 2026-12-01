@@ -1490,3 +1490,9 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - On 1 Dec the blank report month ('EBITDA - November'!S1) made the live sheet read December: CIB Import #REF!, marketing 0, SR Deposits empty.
 - Owner OK: S1 = 2026-11. SR Deposits query (data source SRRev.C1) params line set to November dates (it uses CURRENT_DATE, not S18); data source and extract refreshed.
 - Checked: November and Combined back (as on 30 Nov, pro rata 30/30), reconciliation 0, sheet = Slack on every cell. For December, clear S1 and put the LIVE params line back. How It Works (live) row 170.
+
+## 88. 1 Dec 2026: two uncounted November sales added
+
+- An SR deposit under a manager's second (Student Portal) email now matches via Team Mapping column AF.
+- A new joiner not yet in Team Mapping: their AC sales added under their LeadSquared manager via a new Revenue Adjustments row.
+- Checked: reconciliation 0 on November and Combined, senior manager totals = team totals. Details in How It Works (live) row 171.
