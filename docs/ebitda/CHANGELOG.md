@@ -1554,3 +1554,8 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Posted from Quantum (Send to Slack, Combined, 6 messages) at 14:01 IST, as on 30 Nov. The page had been opened before the deploy finished, so the first post went out without the two new columns. Fixed in place at 14:05: each of the 5 table posts was replaced with the current report and its thread picture swapped for a fresh one (old picture deleted). Header unchanged. Checked by reading the channel and the new pictures.
 - New option on the admin edit tool: `slack_edit_bot_message` with `replaceWith {text, blocks, threadPng}` (dry run first).
 - Lesson: after a deploy, reload the page before sending.
+
+## 97. 1 Dec 2026: EB1 kept as it was, new version EB2; Person and Manager EBITDA views on the page
+
+- EB1 (Manager EBITDA) is back to exactly the Combined format sent up to 30 Nov. The format sent on 1 Dec (two extra latest-month columns) is a new version, EB2 (`src/lib/ebitdaManagerReportVersionV2.js`), shown first in Send to Slack. The server builds both from one read (`messages` = EB1, `messagesNov` = EB2, separate parses so EB1's pictures keep the old columns). Single-month views: the two are the same.
+- Manager EBITDA page: a switch for Team report / Manager EBITDA / Person EBITDA. The last two show the live workbook tabs of the same names (month bands, totals row, search, sortable; all-blank columns hidden). Same access as the page. Checked live: totals equal the reports. How It Works (live) row 187.
