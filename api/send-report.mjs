@@ -3281,6 +3281,19 @@ async function handleEbitdaManagerView(req, res) {
   const me = getSessionUser(req)
   if (!me) return res.status(401).json({ error: 'Not signed in' })
   if (!canAccessDashboard(me.role, 'ceo_b2c_manager_ebitda')) return res.status(403).json({ error: 'Forbidden' })
+  // view: 'person' or 'manager' returns the live workbook's 'Person EBITDA' / 'Manager EBITDA' tab as it is
+  // (rows 1-3 notes, 4 month band, 5 header, 6 total, 7+ rows), for the page's person / manager views.
+  const tabView = String((req.body && req.body.view) || '')
+  if (tabView === 'person' || tabView === 'manager') {
+    try {
+      const tab = tabView === 'person' ? 'Person EBITDA' : 'Manager EBITDA'
+      const grid = await readEbitdaTab(EBITDA_SHEET_ID, tab, tabView === 'person' ? 'A1:AG900' : 'A1:AB200')
+      res.setHeader('Cache-Control', 'no-store')
+      return res.status(200).json({ ok: true, view: tabView, tab, readAt: new Date().toISOString(), grid })
+    } catch (e) {
+      return res.status(500).json({ error: e.message })
+    }
+  }
   try {
     // month: 'combined' (default, every month in EBITDA_MONTHS added together) or one month's key ('oct', 'nov').
     const want = String((req.body && req.body.month) || (req.query && req.query.month) || 'combined')
@@ -3309,7 +3322,7 @@ async function handleEbitdaManagerView(req, res) {
     // counted under the manager their people went to) and one senior manager table per view. Read it once.
     const combinedGrid = await readEbitdaTab(EBITDA_SHEET_ID, EBITDA_COMBINED_TAB, 'A1:O320')
     const sm = extractSeniorManagers(combinedGrid, want === 'combined' ? 'Combined' : picked[0].label)
-    let report, sheetOut
+    let report, reportNov = null, sheetOut
     if (loaded.length === 1) {
       report = buildEbitdaReport(last.parsed, { dateLabel, proRata, seniorManagers: sm && sm.parsed })
       sheetOut = last.sections
@@ -3325,15 +3338,22 @@ async function handleEbitdaManagerView(req, res) {
       const smLast = extractSeniorManagers(combinedGrid, last.label)
       const beSm = new Map()
       if (smLast) smLast.parsed.rows.forEach(r => beSm.set(r.name, breakEvenNeed(r, daysDone, daysInMonth)))
-      // "Nov rev" / "Nov cost" columns before "EBITDA Nov": the latest month's own revenue and cost per row.
+      const headerTitle = 'Overall EBITDA, ' + names + ' (as on ' + dateLabel + ')'
+      const noteText = 'AC, SR, VAS and Offline only. ' + loaded.map(l => l.label).join(' plus ') + ' added together; the latest month is month to date, as on ' + dateLabel + '. Managers who have left are shown under the manager their people went to. Team shows the latest month headcount. Sorted by EBITDA, highest first. A picture of each table is in its thread.'
+      // Version EB1 (unchanged, as sent up to 30 Nov): no Nov rev / Nov cost columns.
+      report = buildEbitdaReport(combinedParsed, {
+        dateLabel, proRata, seniorManagers: sm && sm.parsed, breakEven: { team: beTeam, sm: beSm }, headerTitle, noteText,
+      })
+      // Version EB2 (owner, 1 Dec 2026): adds "Nov rev" / "Nov cost" before "EBITDA Nov", the latest month's own revenue
+      // and cost per row. Built from its own fresh parse: the report writes onto the parsed rows and the pictures are
+      // drawn lazily from them, so sharing one parse would leak the extra columns into EB1's pictures.
       const nfTeam = new Map()
       last.parsed.teams.forEach(t => t.rows.forEach(r => nfTeam.set(t.key + '|' + r.name, { rev: r.rev, cost: r.cost })))
       const nfSm = new Map()
       if (smLast) smLast.parsed.rows.forEach(r => nfSm.set(r.name, { rev: r.rev, cost: r.cost }))
-      report = buildEbitdaReport(combinedParsed, {
-        dateLabel, proRata, seniorManagers: sm && sm.parsed, breakEven: { team: beTeam, sm: beSm }, novFigures: { team: nfTeam, sm: nfSm },
-        headerTitle: 'Overall EBITDA, ' + names + ' (as on ' + dateLabel + ')',
-        noteText: 'AC, SR, VAS and Offline only. ' + loaded.map(l => l.label).join(' plus ') + ' added together; the latest month is month to date, as on ' + dateLabel + '. Managers who have left are shown under the manager their people went to. Team shows the latest month headcount. Sorted by EBITDA, highest first. A picture of each table is in its thread.',
+      const sm2 = extractSeniorManagers(combinedGrid, 'Combined')
+      reportNov = buildEbitdaReport(parseEbitdaView(combinedGrid), {
+        dateLabel, proRata, seniorManagers: sm2 && sm2.parsed, breakEven: { team: beTeam, sm: beSm }, novFigures: { team: nfTeam, sm: nfSm }, headerTitle, noteText,
       })
       sheetOut = extractEbitdaViewSections(combinedGrid)
     }
@@ -3348,6 +3368,8 @@ async function handleEbitdaManagerView(req, res) {
       totals: report.totals,
       sheet: sheetOut,
       messages: materialiseMessages(report.messages),
+      // EB2 (Combined only): same report plus Nov rev / Nov cost. Single-month views have no EB2 difference.
+      messagesNov: reportNov ? materialiseMessages(reportNov.messages) : undefined,
     })
   } catch (e) {
     return res.status(500).json({ error: e.message })
