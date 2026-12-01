@@ -1547,3 +1547,10 @@ Changed on `EBITDA - Combined` (no code change; page and Slack read this tab):
 - Combined: two new rows in the October moves table move his October row to her (Net still 0). The October tab and October report are not changed.
 - Totals unchanged; reconciliation 0; Person and Manager EBITDA checks 0; Quantum Combined shows one team. How It Works (live) row 184.
 - Follow-up (owner): a second manager also reports to her; his team merged in the same way (Team Mapping, people-cost rows, both workbooks). He had no October team, so no October move. Totals unchanged; reconciliation 0; checks 0. How It Works (live) row 185.
+
+## 96. 1 Dec 2026: Slack report gets Nov rev and Nov cost columns; Combined report posted to #b2c-extension
+
+- Report: two new columns, Nov rev and Nov cost, just before EBITDA Nov in every team table, the senior-manager table and each thread picture (`lib/ebitdaManagerReport.mjs`, `api/send-report.mjs`). Tested in #dashboard-testing first.
+- Posted from Quantum (Send to Slack, Combined, 6 messages) at 14:01 IST, as on 30 Nov. The page had been opened before the deploy finished, so the first post went out without the two new columns. Fixed in place at 14:05: each of the 5 table posts was replaced with the current report and its thread picture swapped for a fresh one (old picture deleted). Header unchanged. Checked by reading the channel and the new pictures.
+- New option on the admin edit tool: `slack_edit_bot_message` with `replaceWith {text, blocks, threadPng}` (dry run first).
+- Lesson: after a deploy, reload the page before sending.
