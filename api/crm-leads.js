@@ -5308,6 +5308,30 @@ async function handleBigQuery(req, res, me) {
       _cibVsPortalCache = { at: Date.now(), body }
       return res.status(200).json(body)
     }
+    if (mode === 'pnl_sheet_tmp') {
+      // TEMPORARY (2026-12-02): admin-only, locked to the B2C P&L workbook. Removed after use.
+      if (me.role !== 'admin') return res.status(403).json({ ok: false, error: 'Admin only' })
+      const SID = '1YN9xuxtSFsERLa5s_uEprX6HuunZBNy4zBb-VWn760I'
+      const { JWT } = await import('google-auth-library')
+      const auth = new JWT({ email: process.env.GOOGLE_SHEETS_CLIENT_EMAIL, key: (process.env.GOOGLE_SHEETS_PRIVATE_KEY || '').replace(/\\n/g, '\n'), scopes: ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/bigquery', 'https://www.googleapis.com/auth/drive.readonly'] })
+      const { access_token } = await auth.authorize()
+      const body = req.body || {}
+      const out = {}
+      if (Array.isArray(body.requests) && body.requests.length) {
+        const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SID}:batchUpdate`, { method: 'POST', headers: { Authorization: `Bearer ${access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ requests: body.requests }) })
+        out.batch = { status: r.status, body: await r.json().catch(() => null) }
+      }
+      if (Array.isArray(body.read) && body.read.length) {
+        const qs = body.read.map(x => 'ranges=' + encodeURIComponent(x)).join('&')
+        const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SID}/values:batchGet?${qs}&valueRenderOption=${body.render || 'UNFORMATTED_VALUE'}`, { headers: { Authorization: `Bearer ${access_token}` } })
+        out.read = { status: r.status, body: await r.json().catch(() => null) }
+      }
+      if (body.meta) {
+        const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SID}?fields=${encodeURIComponent(body.meta)}${body.metaRanges ? '&includeGridData=true&' + body.metaRanges.map(x => 'ranges=' + encodeURIComponent(x)).join('&') : ''}`, { headers: { Authorization: `Bearer ${access_token}` } })
+        out.meta = { status: r.status, body: await r.json().catch(() => null) }
+      }
+      return res.status(200).json({ ok: true, ...out })
+    }
     if (mode === 'route_funnel') {
       // Lead-route funnel analysis (2026-10-17): offline / online x Futwork-queued or not, with SR deposits and AC sales.
       // Admin only. Reads the CIB workbook (AC sales, with Prospect ID) via the service account, joins to
