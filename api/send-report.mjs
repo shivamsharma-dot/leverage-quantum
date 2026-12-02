@@ -3336,7 +3336,7 @@ async function handleEbitdaManagerView(req, res) {
     }
   }
   try {
-    // month: 'combined' (default, every month in EBITDA_MONTHS added together) or one month's key ('oct', 'nov').
+    // month: 'combined' (default, every month in EBITDA_MONTHS added together) or one month's key ('oct', 'nov', 'dec').
     const want = String((req.body && req.body.month) || (req.query && req.query.month) || 'combined')
     const picked = want === 'combined' ? EBITDA_MONTHS : EBITDA_MONTHS.filter(m => m.key === want)
     if (!picked.length) return res.status(400).json({ error: 'Unknown month ' + want })
@@ -3364,7 +3364,7 @@ async function handleEbitdaManagerView(req, res) {
     // Through column P: the Combined senior manager table keeps its "Managers" list there (the page's pop-up needs it).
     const combinedGrid = await readEbitdaTab(EBITDA_SHEET_ID, EBITDA_COMBINED_TAB, 'A1:P320')
     const sm = extractSeniorManagers(combinedGrid, want === 'combined' ? 'Combined' : picked[0].label)
-    let report, reportNov = null, sheetOut, latestSheet = null
+    let report, reportNov = null, sheetOut, latestSheet = null, monthSheets = null
     if (loaded.length === 1) {
       report = buildEbitdaReport(last.parsed, { dateLabel, proRata, seniorManagers: sm && sm.parsed })
       sheetOut = last.sections
@@ -3401,6 +3401,8 @@ async function handleEbitdaManagerView(req, res) {
       // The latest month's own tables (same rows), so the page can show each month's revenue / cost / EBITDA beside the
       // combined figures: latest month from its tab, earlier month = Combined minus latest (October moves included).
       latestSheet = { label: last.label, ...last.sections, seniorManagers: smLast ? smLast.section : null }
+      // Every month's own tables (oldest first), so the page can show each month beside Combined (3 months from Dec 2026).
+      monthSheets = loaded.map(l => { const s = extractSeniorManagers(combinedGrid, l.label); return { label: l.label, ...l.sections, seniorManagers: s ? s.section : null } })
     }
     if (sm) sheetOut = { ...sheetOut, seniorManagers: sm.section }
     // pictures: false (the page's own read) skips drawing the thread pictures, which are only needed to send to
@@ -3417,6 +3419,7 @@ async function handleEbitdaManagerView(req, res) {
       totals: report.totals,
       sheet: sheetOut,
       latestSheet: latestSheet || undefined,
+      monthSheets: monthSheets || undefined,
       messages: mat(report.messages),
       // EB2 (Combined only): same report plus Nov rev / Nov cost. Single-month views have no EB2 difference.
       messagesNov: reportNov ? mat(reportNov.messages) : undefined,

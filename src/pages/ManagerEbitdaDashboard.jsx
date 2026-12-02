@@ -22,7 +22,7 @@ const CACHE_KEY = 'lq_manager_ebitda_v6'
 const cacheKey = month => CACHE_KEY + '_' + month
 // Newest version on top; EB1 is kept exactly as it was sent up to 30 Nov.
 const REPORT_VERSIONS = [EBITDA_MANAGER_VERSION_V2].concat(EBITDA_MANAGER_VERSIONS)
-const DEFAULT_MONTHS = [{ key: 'combined', label: 'Combined' }, { key: 'oct', label: 'October' }, { key: 'nov', label: 'November' }]
+const DEFAULT_MONTHS = [{ key: 'combined', label: 'Combined' }, { key: 'oct', label: 'October' }, { key: 'nov', label: 'November' }, { key: 'dec', label: 'December' }]
 const VIEWS = [
   { key: 'report', label: 'Team report', hint: 'The report as sent to Slack' },
   { key: 'manager', label: 'Manager EBITDA', hint: 'Every manager, month by month' },
@@ -329,26 +329,36 @@ function sheetColumns(header, opts = {}) {
 }
 
 
-// Combined view: add each month's revenue / cost / EBITDA beside the combined figures. The latest month comes from its
-// own tab (matched by row name); the earlier month is Combined minus latest, so the October moves stay included.
+// Combined view: add each month's revenue / cost / EBITDA beside the combined figures. Every month after the first comes
+// from its own tab (matched by row name); the first month is Combined minus the later months, so the October moves stay
+// included. later = [{ label, find(row) -> that month's row or null, header }], oldest first, without the first month.
 const shortMonth = l => norm(l).slice(0, 3)
-function withMonthColumns(header, rows, latestFor, latestHeader, prevLabel, lastLabel) {
+function withMonthColumns(header, rows, firstLabel, later) {
   const h = header.map(x => norm(x).toLowerCase())
-  const lh = (latestHeader || []).map(x => norm(x).toLowerCase())
+  const last = later[later.length - 1]
   const iRev = h.indexOf('total revenue'), iCost = h.indexOf('total cost')
-  const iLastE = h.indexOf('ebitda ' + norm(lastLabel).toLowerCase()), iComb = h.indexOf('ebitda combined')
-  const lRev = lh.indexOf('total revenue'), lCost = lh.indexOf('total cost'), lE = lh.indexOf('ebitda')
-  if (iRev < 0 || iCost < 0 || iLastE < 0 || iComb < 0 || lRev < 0 || lCost < 0) return null
+  const iLastE = h.indexOf('ebitda ' + norm(last.label).toLowerCase()), iComb = h.indexOf('ebitda combined')
+  if (iRev < 0 || iCost < 0 || iLastE < 0 || iComb < 0) return null
+  const idx = later.map(m => { const lh = (m.header || []).map(x => norm(x).toLowerCase()); return { rev: lh.indexOf('total revenue'), cost: lh.indexOf('total cost'), e: lh.indexOf('ebitda') } })
+  if (idx.some(x => x.rev < 0 || x.cost < 0)) return null
   const keep = header.map((_, i) => i).filter(i => i !== iLastE && i !== iComb)
-  const p = shortMonth(prevLabel), l = shortMonth(lastLabel)
-  const head = keep.map(i => header[i]).concat([p + ' revenue', p + ' cost', l + ' revenue', l + ' cost', 'EBITDA ' + prevLabel, 'EBITDA ' + lastLabel, 'EBITDA Combined'])
+  const labels = [firstLabel].concat(later.map(m => m.label))
+  const head = keep.map(i => header[i])
+    .concat(...labels.map(l => [shortMonth(l) + ' revenue', shortMonth(l) + ' cost']))
+    .concat(labels.map(l => 'EBITDA ' + l), ['EBITDA Combined'])
   const num = v => (isNum(v) ? v : 0)
   const map = r => {
     if (!r) return r
-    const L = latestFor(r)
-    const lastRev = L ? num(L[lRev]) : 0, lastCost = L ? num(L[lCost]) : 0
-    const lastE = isNum(r[iLastE]) ? r[iLastE] : L && lE >= 0 ? num(L[lE]) : 0
-    return keep.map(i => r[i]).concat([num(r[iRev]) - lastRev, num(r[iCost]) - lastCost, lastRev, lastCost, num(r[iComb]) - lastE, lastE, r[iComb]])
+    const per = later.map((m, k) => {
+      const L = m.find(r), x = idx[k]
+      const rev = L ? num(L[x.rev]) : 0, cost = L ? num(L[x.cost]) : 0
+      const e = k === later.length - 1 && isNum(r[iLastE]) ? r[iLastE] : L && x.e >= 0 ? num(L[x.e]) : rev - cost
+      return { rev, cost, e }
+    })
+    const sum = k => per.reduce((a, m) => a + m[k], 0)
+    const first = { rev: num(r[iRev]) - sum('rev'), cost: num(r[iCost]) - sum('cost'), e: num(r[iComb]) - sum('e') }
+    const all = [first].concat(per)
+    return keep.map(i => r[i]).concat(...all.map(m => [m.rev, m.cost]), all.map(m => m.e), [r[iComb]])
   }
   return { header: head, rows: rows.map(map), map }
 }
@@ -357,18 +367,22 @@ const byName = rows => { const m = new Map(); (rows || []).forEach(r => m.set(no
 // ---------- Team report view ----------
 function ReportView({ data, error, month, onPick }) {
   const sheet = data.sheet || {}
-  const latest = month === 'combined' ? data.latestSheet : null
+  // Each month's own tables (oldest first). Older server answers only carried the latest month (latestSheet).
+  const monthSheets = month === 'combined' ? (data.monthSheets || (data.latestSheet ? [data.latestSheet] : [])) : []
   const monthList = (data.months || DEFAULT_MONTHS).filter(m => m.key !== 'combined')
-  const lastLabel = latest ? latest.label : ''
-  const prevLabel = monthList.length > 1 ? monthList[monthList.length - 2].label : ''
-  // table(header, rows, latestRows, latestHeader, totalRow, latestTotalRow) -> what DataTable draws
-  const table = (header, rows, latestRows, latestHeader, totalRow, latestTotalRow) => {
-    if (latest && prevLabel && latestHeader) {
-      const find = byName(latestRows)
-      const aug = withMonthColumns(header, rows, find, latestHeader, prevLabel, lastLabel)
-      if (aug) {
-        const tot = totalRow ? withMonthColumns(header, [totalRow], () => latestTotalRow || null, latestHeader, prevLabel, lastLabel) : null
-        return { header: aug.header, rows: aug.rows, total: tot ? tot.rows[0] : null }
+  const firstLabel = monthList.length > 1 ? monthList[0].label : ''
+  // Later months (all but the first) from their own tabs; the first month = Combined minus these.
+  const laterSheets = monthSheets.filter(ms => ms && norm(ms.label) !== norm(firstLabel))
+  // table(header, rows, part, totalRow) -> what DataTable draws. part(sheet) -> { rows, header, total } for one month.
+  const table = (header, rows, part, totalRow) => {
+    if (laterSheets.length && firstLabel) {
+      const parts = laterSheets.map(ms => ({ label: ms.label, p: part(ms) || {} }))
+      if (parts.every(x => x.p.header)) {
+        const aug = withMonthColumns(header, rows, firstLabel, parts.map(x => ({ label: x.label, header: x.p.header, find: byName(x.p.rows) })))
+        if (aug) {
+          const tot = totalRow ? withMonthColumns(header, [totalRow], firstLabel, parts.map(x => ({ label: x.label, header: x.p.header, find: () => x.p.total || null }))) : null
+          return { header: aug.header, rows: aug.rows, total: tot ? tot.rows[0] : null }
+        }
       }
     }
     return { header, rows, total: totalRow || null }
@@ -388,8 +402,14 @@ function ReportView({ data, error, month, onPick }) {
   const kpis = consTotal ? [
     { label: 'Total revenue', value: fmtShort(consTotal[col('total revenue')]) },
     { label: 'Total cost', value: fmtShort(consTotal[col('total cost')]) },
-    ...(latest && prevLabel && eIdx.length === 2 ? [{ label: 'EBITDA ' + prevLabel, value: fmtShort(consTotal[eIdx[1]] - consTotal[eIdx[0]]) }] : []),
-    ...eIdx.map(i => ({ label: norm(cons.header[i]), value: fmtShort(consTotal[i]) })),
+    ...(() => {
+      // Combined: one EBITDA card per month, then EBITDA Combined (first month = Combined minus the later months).
+      if (!laterSheets.length || eIdx.length !== 2) return eIdx.map(i => ({ label: norm(cons.header[i]), value: fmtShort(consTotal[i]) }))
+      const tot = ms => { const c = ms.consolidated; const r = c && c.rows.find(x => /^total$/i.test(norm(x[0]))); const ci = c ? c.header.map(x => norm(x).toLowerCase()).indexOf('ebitda') : -1; return r && ci >= 0 && isNum(r[ci]) ? r[ci] : 0 }
+      const later = laterSheets.map(ms => ({ label: ms.label, v: tot(ms) }))
+      const first = consTotal[eIdx[1]] - later.reduce((a, x) => a + x.v, 0)
+      return [{ label: 'EBITDA ' + firstLabel, value: fmtShort(first) }].concat(later.map(x => ({ label: 'EBITDA ' + x.label, value: fmtShort(x.v) })), [{ label: norm(cons.header[eIdx[1]]), value: fmtShort(consTotal[eIdx[1]]) }])
+    })(),
     { label: 'In profit', value: totals.managers ? totals.profit + ' of ' + totals.managers : '-' },
   ] : []
 
@@ -404,8 +424,7 @@ function ReportView({ data, error, month, onPick }) {
       {cons && (
         <Section ref={add('teams', 'Teams')} title="Team-wise view" meta={cons.rows.length - (consTotal ? 1 : 0) + ' teams'}>
           {(() => {
-            const lc = latest && latest.consolidated
-            const t = table(cons.header, cons.rows.filter(r => r !== consTotal), lc && lc.rows, lc && lc.header, consTotal, lc && lc.rows.find(r => /^total$/i.test(norm(r[0]))))
+            const t = table(cons.header, cons.rows.filter(r => r !== consTotal), ms => { const c = ms.consolidated; return c ? { rows: c.rows, header: c.header, total: c.rows.find(r => /^total$/i.test(norm(r[0]))) } : null }, consTotal)
             return <DataTable columns={sheetColumns(t.header)} rows={t.rows} bottomRows={t.total ? [{ cells: t.total, label: 'Total' }] : []} />
           })()}
         </Section>
@@ -413,8 +432,7 @@ function ReportView({ data, error, month, onPick }) {
       {sm && (
         <Section ref={add('sm', 'Senior managers')} title={sm.title} meta={sm.rows.length + ' senior managers'}>
           {(() => {
-            const ls = latest && latest.seniorManagers
-            const t = table(sm.header, sm.rows, ls && ls.rows, ls && ls.header, sm.titleRow.map((v, i) => (norm(sm.header[i]).toLowerCase() === 'managers' ? '' : v)), ls && ls.titleRow)
+            const t = table(sm.header, sm.rows, ms => { const x = ms.seniorManagers; return x ? { rows: x.rows, header: x.header, total: x.titleRow } : null }, sm.titleRow.map((v, i) => (norm(sm.header[i]).toLowerCase() === 'managers' ? '' : v)))
             const mi = sm.header.map(x => norm(x).toLowerCase()).indexOf('managers')
             const mgrsOf = name => { const src = sm.rows.find(r => norm(r[0]) === name); return src && mi >= 0 ? String(src[mi] || '').split(',').map(norm).filter(Boolean) : [] }
             return <DataTable sortable columns={sheetColumns(t.header)} rows={t.rows} bottomRows={t.total ? [{ cells: t.total, label: 'Total' }] : []}
@@ -425,8 +443,7 @@ function ReportView({ data, error, month, onPick }) {
       {teams.map(t => (
         <Section key={t.key} ref={add('team_' + t.key, t.key)} title={t.title} meta={t.rows.length + (t.rows.length === 1 ? ' manager' : ' managers')}>
           {(() => {
-            const lt = latest && (latest.teams || []).find(x => x.key === t.key)
-            const tb = table(t.header, t.rows, lt && lt.rows, lt && lt.header, t.titleRow && t.titleRow.length ? t.titleRow : null, lt && lt.titleRow)
+            const tb = table(t.header, t.rows, ms => { const x = (ms.teams || []).find(y => y.key === t.key); return x ? { rows: x.rows, header: x.header, total: x.titleRow } : null }, t.titleRow && t.titleRow.length ? t.titleRow : null)
             return <DataTable sortable columns={sheetColumns(tb.header)} rows={tb.rows} bottomRows={tb.total ? [{ cells: tb.total, label: 'Total' }] : []}
               onRowClick={onPick ? r => onPick({ title: norm(r[0]), managers: [norm(r[0])], kindLabel: 'Manager, ' + t.key + ' team' }) : undefined} />
           })()}
@@ -435,8 +452,7 @@ function ReportView({ data, error, month, onPick }) {
       {sheet.difference && sheet.difference.rows.length > 0 && (
         <Section ref={add('diff', 'Not in a team')} title={sheet.difference.title} meta={sheet.difference.rows.length + (sheet.difference.rows.length === 1 ? ' person' : ' people')}>
           {(() => {
-            const ld = latest && latest.difference
-            const t = table(sheet.difference.header, sheet.difference.rows, ld && ld.rows, ld && ld.header, null, null)
+            const t = table(sheet.difference.header, sheet.difference.rows, ms => { const x = ms.difference; return x ? { rows: x.rows, header: x.header } : null }, null)
             return <DataTable columns={sheetColumns(t.header)} rows={t.rows} />
           })()}
         </Section>
