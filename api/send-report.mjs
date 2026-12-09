@@ -8,7 +8,7 @@ import { HOME_REPORTS, menuBlocks, homeReportBlocks, publishHome, resolveQuantum
 // ever be reached via a dynamic import()).
 import { B2C_FULL_TABLE_VERSIONS, B2C_CASHFLOW_TABLE_VERSIONS, B2C_DAILY_REPORT_VERSIONS } from '../src/lib/b2cReport.js'
 import { buildB2CServerContext } from '../lib/b2cServerContext.mjs'
-import { readEbitdaView, ebitdaYesterday, parseEbitdaView, buildEbitdaReport, extractEbitdaViewSections, materialiseMessages, EBITDA_MONTHS, combineParsed, combineSections, ebitdaMonthStart, readEbitdaTab, extractSeniorManagers, EBITDA_COMBINED_TAB, EBITDA_SHEET_ID, breakEvenNeed } from '../lib/ebitdaManagerReport.mjs'
+import { readEbitdaView, ebitdaYesterday, parseEbitdaView, buildEbitdaReport, extractEbitdaViewSections, onlineOfflineParsed, onlineOfflineSections, materialiseMessages, EBITDA_MONTHS, combineParsed, combineSections, ebitdaMonthStart, readEbitdaTab, extractSeniorManagers, EBITDA_COMBINED_TAB, EBITDA_SHEET_ID, breakEvenNeed } from '../lib/ebitdaManagerReport.mjs'
 import crypto from 'node:crypto'
 
 export const maxDuration = 60
@@ -3243,7 +3243,7 @@ async function handleEbitdaManagerReport(req, res) {
   const dryRun = isAdmin && body.dryRun === true
   try {
     const grid = await readEbitdaView()
-    const parsed = parseEbitdaView(grid)
+    const parsed = onlineOfflineParsed(parseEbitdaView(grid))
     // IST "yesterday" and the month fraction the sheet itself uses (days elapsed / days in month).
     const y = await ebitdaYesterday()
     const mons = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -3352,7 +3352,7 @@ async function handleEbitdaManagerView(req, res) {
     const loaded = await Promise.all(picked.map(async m => {
       const grid = await readEbitdaView(m.sheetId)
       const y = await ebitdaYesterday(m.sheetId)
-      return { label: m.label, grid, parsed: parseEbitdaView(grid), sections: extractEbitdaViewSections(grid), y }
+      return { label: m.label, grid, parsed: onlineOfflineParsed(parseEbitdaView(grid)), sections: onlineOfflineSections(extractEbitdaViewSections(grid)), y }
     }))
     const last = loaded[loaded.length - 1]
     const y = last.y
@@ -3371,7 +3371,7 @@ async function handleEbitdaManagerView(req, res) {
     } else {
       const names = loaded.map(l => l.label.slice(0, 3)).join(' + ')
       // Combined = the Combined tab as it is (October + November, with the October moves), not a sum done here.
-      const combinedParsed = parseEbitdaView(combinedGrid)
+      const combinedParsed = onlineOfflineParsed(parseEbitdaView(combinedGrid))
       // "Nov break-even" column: revenue each manager / senior manager still needs by month end for EBITDA 0, from
       // the latest month's own figures (same rule as the office TV). Days from the report's own cut-off date.
       const daysDone = y.getUTCDate()
@@ -3381,7 +3381,7 @@ async function handleEbitdaManagerView(req, res) {
       const beSm = new Map()
       if (smLast) smLast.parsed.rows.forEach(r => beSm.set(r.name, breakEvenNeed(r, daysDone, daysInMonth)))
       const headerTitle = 'Overall EBITDA, ' + names + ' (as on ' + dateLabel + ')'
-      const noteText = 'AC, SR, VAS and Offline only. ' + loaded.map(l => l.label).join(' plus ') + ' added together; the latest month is month to date, as on ' + dateLabel + '. Managers who have left are shown under the manager their people went to. Team shows the latest month headcount. Sorted by EBITDA, highest first. A picture of each table is in its thread.'
+      const noteText = 'Online and Offline teams only. ' + loaded.map(l => l.label).join(' plus ') + ' added together; the latest month is month to date, as on ' + dateLabel + '. Managers who have left are shown under the manager their people went to. Team shows the latest month headcount. Sorted by EBITDA, highest first. A picture of each table is in its thread.'
       // Version EB1 (unchanged, as sent up to 30 Nov): no Nov rev / Nov cost columns.
       report = buildEbitdaReport(combinedParsed, {
         dateLabel, proRata, seniorManagers: sm && sm.parsed, breakEven: { team: beTeam, sm: beSm }, headerTitle, noteText,
@@ -3394,10 +3394,10 @@ async function handleEbitdaManagerView(req, res) {
       const nfSm = new Map()
       if (smLast) smLast.parsed.rows.forEach(r => nfSm.set(r.name, { rev: r.rev, cost: r.cost }))
       const sm2 = extractSeniorManagers(combinedGrid, 'Combined')
-      reportNov = buildEbitdaReport(parseEbitdaView(combinedGrid), {
+      reportNov = buildEbitdaReport(onlineOfflineParsed(parseEbitdaView(combinedGrid)), {
         dateLabel, proRata, seniorManagers: sm2 && sm2.parsed, breakEven: { team: beTeam, sm: beSm }, novFigures: { team: nfTeam, sm: nfSm }, headerTitle, noteText,
       })
-      sheetOut = extractEbitdaViewSections(combinedGrid)
+      sheetOut = onlineOfflineSections(extractEbitdaViewSections(combinedGrid))
       // The latest month's own tables (same rows), so the page can show each month's revenue / cost / EBITDA beside the
       // combined figures: latest month from its tab, earlier month = Combined minus latest (October moves included).
       latestSheet = { label: last.label, ...last.sections, seniorManagers: smLast ? smLast.section : null }
