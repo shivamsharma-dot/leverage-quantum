@@ -62,10 +62,10 @@ export const EBITDA_MANAGER_VERSIONS = [{
   code: 'EB1',
   msgKeys: ['summary', 'team_1', 'team_2', 'team_3', 'team_4'],
   name: 'Manager EBITDA',
-  tagline: 'Header plus one table per team (AC, SR, VAS, Offline). Sends the view picked on the page: Combined, October or November.',
+  tagline: 'Header plus one table per team (Online, Offline). Sends the view picked on the page: Combined, October or November.',
   what: [
-    'Message 1: revenue, cost, EBITDA and managers in profit, for the four teams together',
-    'Messages 2 to 5: one native table per team, managers sorted by EBITDA with a green or red arrow',
+    'Message 1: revenue, cost, EBITDA and managers in profit, for the Online and Offline teams together',
+    'Messages 2 and 3: one native table each for the Online team (AC, SR and VAS managers) and the Offline team, managers sorted by EBITDA with a green or red arrow',
     "Each team's picture (EBITDA cell filled green or red) goes in that team's own thread",
     'Read from the sheet at the moment you open this, so it always matches the page',
   ],
