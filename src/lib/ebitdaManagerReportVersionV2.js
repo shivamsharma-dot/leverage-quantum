@@ -62,8 +62,8 @@ export const EBITDA_MANAGER_VERSION_V2 = {
   name: 'Manager EBITDA + Nov revenue and cost',
   tagline: 'Same as EB1, plus "Nov rev" and "Nov cost" just before "EBITDA Nov" in the Combined view.',
   what: [
-    'Message 1: revenue, cost, EBITDA and managers in profit, for the four teams together',
-    'Messages 2 to 5: one native table per team, managers sorted by EBITDA with a green or red arrow',
+    'Message 1: revenue, cost, EBITDA and managers in profit, for the Online and Offline teams together',
+    'Messages 2 and 3: one native table each for the Online team and the Offline team, managers sorted by EBITDA with a green or red arrow',
     'Combined view: "Nov rev" and "Nov cost" columns just before "EBITDA Nov" (also in the senior manager table)',
     "Each team's picture (EBITDA cell filled green or red, with the same columns) goes in that team's own thread",
     'Read from the sheet at the moment you open this, so it always matches the page',
