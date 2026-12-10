@@ -6240,6 +6240,17 @@ function b2cParseDays(csv, cols) {
       d[k] = v;
       if (v != null) any = true;
     }
+    // 2026-12-10: Contribution Profit leaves out Corp. Salary as well as
+    // Corp. Overheads (Shubham Bansal: neither cost is in the team's hands).
+    // Finance's own 'profit' column only adds back Corp. Overheads, so it is
+    // no longer used; the figure is derived here for every day, every
+    // period, from the sheet's own EBITDA (or Revenue - Cost) plus both corp
+    // lines. P&L only -- Cash Flow's cols has no corpSalary key.
+    if (cols.corpSalary) {
+      const base = d.net != null ? d.net
+        : (d.totalRev != null || d.totalCost != null) ? (d.totalRev || 0) - (d.totalCost || 0) : null;
+      d.ebitdaBeforeCorp = base == null ? null : base + (d.corp || 0) + (d.corpSalary || 0);
+    }
     if (any) days.push(d);
   }
   return { days: days, gridFrom: gridFrom, gridTo: gridTo };
@@ -6519,7 +6530,7 @@ function b2cSumRange(days, since, until) {
   // only ever resolves on P&L -- Cash Flow has no such concept at all, so
   // this always falls back there (net + corp added back).
   let ebitdaBeforeCorp = b2cCol(inRange, 'ebitdaBeforeCorp');
-  if (ebitdaBeforeCorp == null) ebitdaBeforeCorp = net + (b2cCol(inRange, 'corp') || 0);
+  if (ebitdaBeforeCorp == null) ebitdaBeforeCorp = net + (b2cCol(inRange, 'corp') || 0) + (b2cCol(inRange, 'corpSalary') || 0);
   const sr = b2cCol(inRange, 'sr') || 0;
   const ac = b2cCol(inRange, 'ac') || 0;
   const vas = b2cCol(inRange, 'vas') || 0;

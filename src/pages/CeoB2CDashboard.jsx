@@ -186,7 +186,7 @@ function totals(rs, revDefs) {
   // Corp. Overheads back onto the after-corp EBITDA above (the exact inverse
   // of what 'net' subtracts). Cash Flow rows carry no such field at all, so
   // this stays null there and is never rendered on that statement.
-  o.ebitdaBeforeCorp = col(rs, 'ebitdaBeforeCorp'); if (o.ebitdaBeforeCorp == null) o.ebitdaBeforeCorp = plus(o.net, o.corp)
+  o.ebitdaBeforeCorp = col(rs, 'ebitdaBeforeCorp'); if (o.ebitdaBeforeCorp == null) o.ebitdaBeforeCorp = plus(plus(o.net, o.corp), o.corpSalary)
   // 'sr' is always the combined online+offline total regardless of whether
   // revDefs shows it split into two lines -- the backend already computed it
   // per row (api/crm-leads.js), so just sum that field directly rather than
@@ -542,7 +542,7 @@ export default function CeoB2CDashboard({ statement = 'pnl' }) {
     o.rev = last.totalRev != null ? last.totalRev : roll(o, REV)
     o.cost = last.totalCost != null ? last.totalCost : roll(o, COST)
     o.net = last.net != null ? last.net : sub(o.rev, o.cost)
-    o.ebitdaBeforeCorp = last.ebitdaBeforeCorp != null ? last.ebitdaBeforeCorp : plus(o.net, o.corp)
+    o.ebitdaBeforeCorp = last.ebitdaBeforeCorp != null ? last.ebitdaBeforeCorp : plus(plus(o.net, o.corp), o.corpSalary)
     return o
   }, [last, REV])
 
