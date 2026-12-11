@@ -1183,6 +1183,14 @@ async function loadLiveData(){
   try{
     const res = await fetch(apiUrl, {cache:'no-store'});
     const d = await res.json();
+    if(res.status === 401 && d.needsLogin){
+      document.querySelector('.wrap').innerHTML =
+        '<div style="max-width:520px;margin:80px auto;text-align:center;font-family:inherit">'
+        + '<div style="font-size:15px;font-weight:800;color:var(--text-1);margin-bottom:8px">Sign in to see all coaches</div>'
+        + '<div style="font-size:13px;color:var(--text-2)">This view needs a Quantum login with Coach NPS access. <a href="/login" style="color:#1C9FD4;font-weight:700">Sign in</a>, then open this page again. Coaches can use their personal link instead.</div>'
+        + '</div>';
+      return;
+    }
     if(res.status === 401){
       document.querySelector('.wrap').innerHTML =
         '<div style="max-width:520px;margin:80px auto;text-align:center;font-family:inherit">'

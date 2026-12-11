@@ -3166,7 +3166,9 @@ async function testTeamConnector(which, me, creds) {
   return Array.isArray(saved) ? saved[0] : saved
 }
 
-// Public, unauthenticated, no secret gate -- deliberately, same reasoning as
+// SUPERSEDED 2026-12-12: the no-token (org-wide) response now needs a Quantum
+// login with Coach NPS access; only a signed ?c= coach link works without one.
+// Original note: public, unauthenticated, no secret gate, same reasoning as
 // team_export_pull below: this powers the standalone "Coach NPS Pulse" page
 // (public/coach-nps-pulse.html), served with no Quantum login so stakeholders
 // without a company account can view it. The page calls this on every load
@@ -3259,6 +3261,15 @@ async function handleNpsDashboard(req, res) {
     if (coachToken) {
       coachEmail = await verifyCoachToken(coachToken)
       if (!coachEmail) return res.status(401).json({ error: 'Invalid or expired link' })
+    } else {
+      // 2026-12-12 security fix: the org-wide view (every coach, rating and
+      // manager) used to be open to anyone with no login. Without a signed
+      // coach link it now needs a Quantum session with Coach NPS access.
+      const { getSessionUser, canAccessDashboard } = await import('../lib/auth.mjs')
+      const me = getSessionUser(req)
+      if (!me || !canAccessDashboard(me.role, 'coach_nps')) {
+        return res.status(401).json({ error: 'Sign in required', needsLogin: true })
+      }
     }
 
     const rows = []
