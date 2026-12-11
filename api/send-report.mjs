@@ -8,7 +8,7 @@ import { HOME_REPORTS, menuBlocks, homeReportBlocks, publishHome, resolveQuantum
 // ever be reached via a dynamic import()).
 import { B2C_FULL_TABLE_VERSIONS, B2C_CASHFLOW_TABLE_VERSIONS, B2C_DAILY_REPORT_VERSIONS } from '../src/lib/b2cReport.js'
 import { buildB2CServerContext } from '../lib/b2cServerContext.mjs'
-import { readEbitdaView, ebitdaYesterday, parseEbitdaView, buildEbitdaReport, extractEbitdaViewSections, onlineOfflineParsed, onlineOfflineSections, materialiseMessages, EBITDA_MONTHS, combineParsed, combineSections, ebitdaMonthStart, readEbitdaTab, extractSeniorManagers, EBITDA_COMBINED_TAB, EBITDA_SHEET_ID, breakEvenNeed, VAS_BREAK_EVEN_MANAGERS } from '../lib/ebitdaManagerReport.mjs'
+import { readEbitdaView, ebitdaYesterday, parseEbitdaView, buildEbitdaReport, extractEbitdaViewSections, onlineOfflineParsed, onlineOfflineSections, materialiseMessages, EBITDA_MONTHS, combineParsed, combineSections, ebitdaMonthStart, readEbitdaTab, extractSeniorManagers, EBITDA_COMBINED_TAB, EBITDA_SHEET_ID, breakEvenNeed, VAS_BREAK_EVEN_MANAGERS, COMBINED_LABEL } from '../lib/ebitdaManagerReport.mjs'
 import crypto from 'node:crypto'
 
 export const maxDuration = 60
@@ -3381,7 +3381,7 @@ async function handleEbitdaManagerView(req, res) {
       const beSm = new Map()
       if (smLast) smLast.parsed.rows.forEach(r => beSm.set(r.name, breakEvenNeed(r, daysDone, daysInMonth, { vas: r.managers && r.managers.split(',').map(m => m.trim()).filter(Boolean).every(m => VAS_BREAK_EVEN_MANAGERS.includes(m)) })))
       const headerTitle = 'Overall EBITDA, ' + names + ' (as on ' + dateLabel + ')'
-      const noteText = 'Online and Offline teams only. ' + loaded.map(l => l.label).join(' plus ') + ' added together; the latest month is month to date, as on ' + dateLabel + '. Managers who have left are shown under the manager their people went to. Team shows the latest month headcount. Sorted by EBITDA, highest first. A picture of each table is in its thread.'
+      const noteText = 'Online and Offline teams only. ' + loaded.map(l => l.label).join(' plus ') + ' added together (' + COMBINED_LABEL + '); the latest month is month to date, as on ' + dateLabel + '. Managers who have left are shown under the manager their people went to. Team shows the latest month headcount. Sorted by EBITDA, highest first. A picture of each table is in its thread.'
       // Version EB1 (unchanged, as sent up to 30 Nov): no Nov rev / Nov cost columns.
       report = buildEbitdaReport(combinedParsed, {
         dateLabel, proRata, seniorManagers: sm && sm.parsed, breakEven: { team: beTeam, sm: beSm }, headerTitle, noteText,
