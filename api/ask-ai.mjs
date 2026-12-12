@@ -10,6 +10,7 @@
 
 import { isCostExcludedCampaign, isCplCostExcludedCampaign, isCpaCostExcludedCampaign } from '../shared/costExclusions.mjs'
 import { getSessionUser, canAccessDashboard } from '../lib/auth.mjs'
+import { limited } from '../lib/rateLimit.mjs'
 
 // analyze_campaign_contribution's underlying sheet fetch alone can take up to 45s (see
 // fetchOverallSheetRows) on top of multiple Claude round-trips -- match send-report.js's own
@@ -1773,6 +1774,7 @@ export default async function handler(req, res) {
     // the Agents page could open it and see past runs, but "Run Now" always
     // 403'd -- the grant silently didn't cover the page's one real action.
     if (!canAccessDashboard(agentMe.role, 'agents')) return res.status(403).json({ error: 'Forbidden' })
+    if (await limited(res, 'agent-run:' + agentMe.email, 3600, 20)) return
     return handleAgentRun(req, res, agentMe)
   }
 
@@ -1817,6 +1819,9 @@ export default async function handler(req, res) {
   if (req.body && req.body.action === 'history') {
     return handleHistory(req, res, me)
   }
+
+  // Each chat message is a paid Anthropic call: cap it per person.
+  if (await limited(res, 'askai:' + me.email, 3600, 120)) return
 
   const { messages=[], history=[], metaToken: clientToken='', memories=[], platformScope='all', convId=null } = req.body||{}
   if (!messages.length) return res.status(400).json({ error: 'No messages' })

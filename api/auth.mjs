@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { OAuth2Client } from 'google-auth-library'
+import { limited, clientIp } from '../lib/rateLimit.mjs'
 import { ALLOWED_DOMAIN, signSession, sessionCookie, clearCookie, getSessionUser, supabaseAdmin, SUPERADMINS } from '../lib/auth.mjs'
 
 // Consolidates the former api/auth/google.mjs, api/auth/logout.mjs, api/auth/me.mjs
@@ -210,6 +211,7 @@ export default async function handler(req, res) {
   }
 
   if (action === 'google') {
+    if (await limited(res, 'google:' + clientIp(req), 600, 30)) return
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST')
       return res.status(405).json({ error: 'Method not allowed' })
@@ -260,6 +262,7 @@ export default async function handler(req, res) {
   // identity check to lean on here, so the response is deliberately identical
   // whether or not the email is real/known, to avoid leaking who has access.
   if (action === 'magic-request') {
+    if (await limited(res, 'magic-req:' + clientIp(req), 3600, 10)) return
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST')
       return res.status(405).json({ error: 'Method not allowed' })
@@ -316,6 +319,7 @@ export default async function handler(req, res) {
   // read, before any further checks, so even a link forwarded/intercepted
   // after first use can't be replayed.
   if (action === 'magic-verify') {
+    if (await limited(res, 'magic-verify:' + clientIp(req), 900, 30)) return
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST')
       return res.status(405).json({ error: 'Method not allowed' })

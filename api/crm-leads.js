@@ -7007,11 +7007,15 @@ export default async function handler(req, res) {
   // Deliberately checked BEFORE getSessionUser: an automation with no human
   // logged in has no session cookie to send, and never will.
   if ((req.query && req.query.source) === 'leadsquared' && (req.query && req.query.mode) === 'team_export_pull') {
+    const { limited, clientIp } = await import('../lib/rateLimit.mjs')
+    if (await limited(res, 'team-export:' + clientIp(req), 600, 60)) return
     return handleTeamExportPull(req, res)
   }
   // Same reasoning as team_export_pull above: powers the public, no-login
   // "Coach NPS Pulse" static page -- see handleNpsDashboard's own comment.
   if ((req.query && req.query.source) === 'nps_dashboard') {
+    const { limited, clientIp } = await import('../lib/rateLimit.mjs')
+    if (await limited(res, 'nps:' + clientIp(req), 600, 120)) return
     return handleNpsDashboard(req, res)
   }
   // Same reasoning as team_export_pull above: the GitHub Actions cron that
@@ -7124,7 +7128,12 @@ export default async function handler(req, res) {
   const me = getSessionUser(req)
   if (!me) return res.status(401).json({ error: 'Not signed in' })
 
-  if ((req.query && req.query.source) === 'sbcache') return handleSbCache(req, res, me, canAccessDashboard)
+  if ((req.query && req.query.source) === 'sbcache') {
+    // Generous: a full Overall or Apps load is well under 200 reads.
+    const { limited } = await import('../lib/rateLimit.mjs')
+    if (await limited(res, 'sbcache:' + me.email, 600, 3000)) return
+    return handleSbCache(req, res, me, canAccessDashboard)
+  }
   if ((req.query && req.query.source) === 'leadsquared') return handleLeadSquared(req, res, me)
   if ((req.query && req.query.source) === 'bigquery') return handleBigQuery(req, res, me)
   if ((req.query && req.query.source) === 'b2c') return handleB2C(req, res, me)
