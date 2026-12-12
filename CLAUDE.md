@@ -2685,3 +2685,14 @@ Follow-up to the audit entries above ("fix all").
 - **React Router 6 to 7.18.7** (open-redirect and ReDoS advisories). `npm audit` now only lists Vite/esbuild (dev server only; fix needs a major Vite upgrade, not done).
 - **Meta tokens:** the 10 old rows deleted; only the live 7 Dec auto-renewed row remains (the app only ever reads the newest). Reconnecting Meta would replace it with a never-exposed token.
 - Workflows `source-health-check.yml` and `report-scheduler.yml` now use `SUPABASE_SERVICE_ROLE_KEY` (GitHub secret exists).
+
+## 2026-12-12 (later) -- Security follow-ups: Apps fast load, synced_at indexes, Vite 7, more limits (commit `02811a8`)
+
+- **Apps load.** `apps_feed` is read as 4 shards in parallel (row_key is md5 hex; shards 0-3 / 4-7 / 8-b / c-f, `and=(row_key.gt.<cursor>,row_key.lt.<hi>)`), and the full result is kept in IndexedDB (`apps_feed_rows_v1`). A later visit, reload included, paints that copy at once and asks only for the sync time; it downloads again only if a newer sync exists. Live: first visit 23s (61,891 rows), reload 2.4s with one 0.4s request.
+- **"Last synced" failures fixed:** new indexes `idx_overall_bq_daily_synced_at` and `idx_apps_feed_synced_at` (synced_at desc; `supabase/sql/synced_at_indexes.sql`, applied). The Overall lookup went from a whole-table scan to 3 ms.
+- **Sign-out now also empties IndexedDB** (`idbClearAll` in `src/lib/idbCache.js`, called from `useAuth` logout), so cached Overall / Apps rows don't stay on a shared machine.
+- **Only a 401 from `/api/auth?action=me` signs a user out.** Before, any non-200 (a 429 or a 5xx from a busy database) set the user to null mid-session.
+- **Rate limits added** (per signed-in user, 10 min): me 300, activity 600, presence 120. Logout is not limited (no database work). Google sign-in raised from 30 to 300 per 10 min per IP, because a whole office shares one IP in the morning sign-in rush.
+- **Vite 5 to 7.3.8, @vitejs/plugin-react 4 to 5:** `npm audit` now finds 0 vulnerabilities. Vite 8 (new Rolldown bundler) was skipped as the bigger risk. The newer esbuild warned on raw `->` in JSX text and a duplicate `cpl` key; fixed (Daily QLs headers now read "Q → QL %"). Build has no warnings.
+- **Post-deploy "Failed to fetch":** not a bug. The service worker never touches `/api/`; the failures are an old tab reloading itself (`vite:preloadError` in `main.jsx`) when it asks for a page chunk the new deploy no longer has. The reload is what fixes that tab. Vercel's skew protection (which would keep old chunks) is a Pro feature.
+- **Still for the owner:** the live Meta token (7 Dec) was readable before the lock. Replace it: Facebook Business integrations, remove the Quantum app, then "Continue with Meta" once on the Meta Ads page.
