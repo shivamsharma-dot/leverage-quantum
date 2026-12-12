@@ -18,6 +18,11 @@ name: Apps BigQuery Cache Sync
 # Triggered by cron-job.org -> workflow_dispatch (9:30 AM IST), unchanged.
 on:
   workflow_dispatch:
+    inputs:
+      snapshot_only:
+        description: 'Only rebuild the snapshot file from apps_feed (no BigQuery read)'
+        type: boolean
+        default: false
 
 concurrency:
   group: apps-sync
@@ -29,6 +34,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Query BigQuery and upsert into apps_feed
+        if: ${{ !inputs.snapshot_only }}
         env:
           SB_URL: https://tsyekthwthxszmsgqfej.supabase.co
           SB_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_ANON_KEY }}
@@ -371,4 +377,80 @@ jobs:
           except Exception as e:
               print('bigquery_jobs log failed (non-fatal):', repr(e))
           print('Sync complete.')
+          PYEOF
+
+      # 2026-12-12: one gzipped file of the whole table, so the Apps page's first visit
+      # downloads a few MB in one go instead of ~16 database reads (4-7 s each when the
+      # database is cold). Stored in Supabase Storage (private bucket quantum-cache), which
+      # does not count toward the 500 MB database limit. The page only uses it when its
+      # synced_at equals the table's, so a stale or missing file just falls back to the
+      # normal read. Keep COLS in step with SELECT in src/lib/appsCache.js.
+      - name: Build the Apps snapshot file
+        env:
+          SB_URL: https://tsyekthwthxszmsgqfej.supabase.co
+          SB_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python3 << 'PYEOF'
+          import json, os, gzip, urllib.request, urllib.parse, urllib.error
+
+          SB_URL = os.environ['SB_URL']
+          SB_KEY = os.environ['SB_KEY']
+          if not SB_KEY:
+              raise SystemExit('SUPABASE_SERVICE_ROLE_KEY is missing.')
+          BUCKET = 'quantum-cache'
+          OBJECT = 'apps_feed.json.gz'
+          COLS = ['user_id_uuid', 'destination_country', 'destination_country_group', 'destination_country_original',
+                  'intake_category', 'intake_date', 'school_name', 'course_name', 'first_app_submitted_at',
+                  'first_app_month', 'first_app_date', 'prospect_id', 'opportunity_id', 'source', 'vertical',
+                  'country2', 'futwork_human', 'futwork_ai', 'sub_source', 'opp_first_campaign_name']
+
+          def call(path, method='GET', data=None, extra=None, timeout=120):
+              headers = {'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY}
+              if extra:
+                  headers.update(extra)
+              req = urllib.request.Request(SB_URL + path, data=data, method=method, headers=headers)
+              with urllib.request.urlopen(req, timeout=timeout) as r:
+                  return r.read()
+
+          synced = json.loads(call('/rest/v1/apps_feed?select=synced_at&order=synced_at.desc&limit=1'))
+          if not synced:
+              raise SystemExit('apps_feed is empty; no snapshot written.')
+          synced_at = synced[0]['synced_at']
+
+          rows, cursor = [], None
+          while True:
+              q = {'select': ','.join(COLS) + ',row_key', 'order': 'row_key.asc', 'limit': '5000'}
+              if cursor:
+                  q['row_key'] = 'gt.' + cursor
+              page = None
+              for attempt in range(4):
+                  try:
+                      page = json.loads(call('/rest/v1/apps_feed?' + urllib.parse.urlencode(q)))
+                      break
+                  except Exception as e:
+                      print('page read failed, retrying:', repr(e))
+              if page is None:
+                  raise SystemExit('Could not read apps_feed; no snapshot written.')
+              if not page:
+                  break
+              rows.extend([[r.get(c) for c in COLS] for r in page])
+              cursor = page[-1]['row_key']
+              if len(page) < 5000:
+                  break
+
+          body = gzip.compress(json.dumps({'v': 1, 'synced_at': synced_at, 'cols': COLS, 'rows': rows},
+                                          separators=(',', ':')).encode('utf-8'), 9)
+          print('Snapshot rows:', len(rows), '| gzipped bytes:', len(body), '| synced_at:', synced_at)
+
+          try:
+              call('/storage/v1/bucket', 'POST', json.dumps({'id': BUCKET, 'name': BUCKET, 'public': False}).encode(),
+                   {'Content-Type': 'application/json'})
+              print('Created bucket', BUCKET)
+          except urllib.error.HTTPError as e:
+              print('Bucket exists or not created:', e.code, e.read()[:200])
+
+          call('/storage/v1/object/' + BUCKET + '/' + OBJECT, 'POST', body,
+               {'Content-Type': 'application/gzip', 'x-upsert': 'true', 'cache-control': 'no-cache'}, timeout=300)
+          print('Uploaded', BUCKET + '/' + OBJECT)
           PYEOF

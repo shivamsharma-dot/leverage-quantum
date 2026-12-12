@@ -7,7 +7,7 @@ import ExportButton from '../components/ExportButton'
 import AppsDistributionCard from '../components/AppsDistributionCard'
 import { InlineLoader } from '../components/SkeletonLoader'
 import { C, FONT, fmtN, pct, Card, PremKPI, KPI_ICONS, BarGrad, barFill, BAR_RADIUS, GRID_STROKE, RankedBars } from '../ui/dashboardKit'
-import { fetchAppsCacheRows, fetchAppsCacheSyncedAt } from '../lib/appsCache'
+import { fetchAppsCacheRows, fetchAppsCacheSyncedAt, fetchAppsSnapshot } from '../lib/appsCache'
 import { getSession, setSession } from '../lib/sessionLoad'
 import { idbGet, idbSet } from '../lib/idbCache'
 
@@ -273,7 +273,12 @@ export default function AppsDashboard({ embedded, initialFrom, initialTo } = {})
   // changes once a day, so a later visit paints that copy at once and asks only for
   // the sync time: if it is unchanged, nothing else is downloaded.
   const IDB_KEY = 'apps_feed_rows_v1'
-  const fetchFull = () => Promise.all([fetchAppsCacheRows(), fetchAppsCacheSyncedAt()])
+  // Fastest path first: the one-file snapshot written after each sync, used only if its
+  // sync time equals the table's. Otherwise the table is read in 4 parallel shards.
+  const fetchFull = () => Promise.all([fetchAppsSnapshot(), fetchAppsCacheSyncedAt()])
+    .then(([snap, live]) => (snap && live && snap.syncedAt && snap.syncedAt.getTime() === live.getTime())
+      ? [snap.rows, live]
+      : Promise.all([fetchAppsCacheRows(), live ? Promise.resolve(live) : fetchAppsCacheSyncedAt()]))
     .then(([r, s]) => {
       setRows(r); setSyncedAt(s); setError('')
       setSession('apps_feed_v1', { rows: r, syncedAt: s })

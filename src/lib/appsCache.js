@@ -140,3 +140,35 @@ export async function fetchAppsCountSince(sinceIso, untilIso) {
   if (!Number.isFinite(total)) throw new Error(TABLE + ' count: unexpected content-range "' + range + '"')
   return total
 }
+
+// The whole table as one gzipped file, written by apps-sync.yml after each sync
+// (see handleAppsSnapshot in api/crm-leads.js). Returns { syncedAt, rows } or null
+// when there is no file or anything goes wrong; the caller then falls back to the
+// sharded read above. Rows come back as the same objects fetchAppsCacheRows gives.
+export async function fetchAppsSnapshot() {
+  try {
+    const r = await fetch('/api/crm-leads?source=apps_snapshot', { credentials: 'include' })
+    if (!r.ok) return null
+    const { url } = await r.json()
+    if (!url) return null
+    const f = await fetch(url, { cache: 'no-store' })
+    if (!f.ok) return null
+    const buf = await f.arrayBuffer()
+    const bytes = new Uint8Array(buf)
+    let text
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      if (typeof DecompressionStream === 'undefined') return null
+      const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))
+      text = await new Response(stream).text()
+    } else {
+      text = new TextDecoder().decode(bytes) // already decoded by the browser
+    }
+    const j = JSON.parse(text)
+    if (!j || j.v !== 1 || !Array.isArray(j.cols) || !Array.isArray(j.rows) || !j.rows.length) return null
+    const cols = j.cols
+    const rows = j.rows.map(a => { const o = {}; for (let i = 0; i < cols.length; i++) o[cols[i]] = a[i]; return o })
+    return { syncedAt: j.synced_at ? new Date(j.synced_at) : null, rows }
+  } catch (_) {
+    return null
+  }
+}
