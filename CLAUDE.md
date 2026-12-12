@@ -25,6 +25,23 @@
 
 ---
 
+## ENGINEERING, TESTING AND DESIGN RULES (adopted 2026-12-12, apply to every feature)
+
+1. **TDD first.** Write the test cases before the implementation, edge cases included. Every function, component or module gets unit tests; a task is not done until they pass. Write and run integration tests too (modules, APIs and components working together).
+2. **Frontend resilience.** Write component tests (Vitest + React Testing Library) before the component: interactions, props, rendered states. Every screen handles and tests: loading (skeleton or spinner, never a blank flash), empty (`[]` / `null`), error (clear message + retry), and boundary data (very long text, missing images, zero / negative / huge numbers). Run end-to-end tests (Playwright) for full flows: form submits, auth redirects, API state updates, routing.
+3. **UI/UX.** Use design tokens (4px/8px spacing grid, type scale, radii, semantic colours), not arbitrary hex values or margins. Generous whitespace; never two high-emphasis buttons side by side; short, scannable copy. Stress-test layouts with real data (long names, big numbers, missing avatars). Every interactive element has hover, focus-visible, active and disabled states, with 150-250ms transitions.
+4. **Current standards.** No deprecated APIs or patterns. Check `package.json` versions and the library's current docs before coding; check the latest stable version before adding a library. Prefer modern CSS (grid, flex `gap`, container queries, CSS variables, `dvh`) and native elements (`<dialog>`, `<details>`) over JS workarounds and heavy libraries.
+5. **Red-team after finishing.** Once a feature is built and its tests pass, critique it as (a) security / penetration tester: XSS, exposed tokens, logic holes, unhandled edges, performance; (b) chaos QA: double-clicks, Back/Forward mid-request, slow 3G, mobile/tablet overflow, keyboard and focus traps, `useEffect` cleanup leaks; (c) principal product designer: clutter, alignment, contrast, touch targets under 40px, friction. **Do not fix these yet: list every finding as bullets so they can be reviewed and resolved one by one together.**
+
+**How these apply to this codebase (where the rules assume a different stack):**
+- The stack is React 18 + Vite 7, plain JSX, inline styles / CSS modules, Vercel serverless functions in `api/` (JS/ESM). There is no TypeScript, no Tailwind and no Server Actions; do not introduce them as part of a feature without asking first.
+- **No test tooling exists yet** (no test files, no `test` script). The first feature built under these rules starts by adding Vitest + React Testing Library + jsdom (unit / component), testing `api/` handlers with mocked `fetch` / `supabaseAdmin` (integration), and Playwright (E2E). E2E cannot sign in with real Google OAuth, so it needs a test-only session (a signed cookie for a test account, local or staging only, never production credentials).
+- Brand rules still win: the colour palette is navy / blue / cyan / green, and the KPI Card Standard and Design Rules below stay in force. A "destructive" token here maps to a brand-safe treatment, not new red/amber, unless the owner approves an exception (Live QLs' misassignment flag is the one documented red).
+- Existing custom dropdowns / modals stay; native `<dialog>` / `<details>` are for new components.
+- Live verification on quantum.leverageedu.com after deploy (PER-CHANGE SUB-WORKFLOW) is still required; tests add to it, they do not replace it.
+
+---
+
 > !! CRITICAL KNOWN ISSUE (check FIRST if Ask AI chat shows "Error") !!
 > The Ask AI agent (`api/ask-ai.js`) calls the Anthropic API. If chat returns an "Error" bubble
 > or "Your credit balance is too low to access the Anthropic API", the ANTHROPIC ACCOUNT IS OUT OF
