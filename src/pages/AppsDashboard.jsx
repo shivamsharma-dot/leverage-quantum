@@ -7,9 +7,12 @@ import ExportButton from '../components/ExportButton'
 import AppsDistributionCard from '../components/AppsDistributionCard'
 import { InlineLoader } from '../components/SkeletonLoader'
 import { C, FONT, fmtN, pct, Card, PremKPI, KPI_ICONS, BarGrad, barFill, BAR_RADIUS, GRID_STROKE, RankedBars } from '../ui/dashboardKit'
-import { fetchAppsCacheRows, fetchAppsCacheSyncedAt, fetchAppsSnapshot } from '../lib/appsCache'
+import { fetchAppsCacheRows, fetchAppsCacheSyncedAt, APPS_PARTS, rowsFromCopy, packRowsAsPart } from '../lib/appsCache'
+import { fetchSnapshot, fetchSnapshotManifest, rowsFromFile } from '../lib/snapshotRows'
+import { isCopyUsable, copyMatches } from '../lib/appsCopy'
+import LoadNotice from '../components/LoadNotice'
 import { getSession, setSession } from '../lib/sessionLoad'
-import { idbGet, idbSet } from '../lib/idbCache'
+import { idbGet, idbSet, idbDelete } from '../lib/idbCache'
 
 // ---------------------------------------------------------------------------
 // Apps -- one row per application (not a date-bucketed aggregate like
@@ -269,45 +272,107 @@ export default function AppsDashboard({ embedded, initialFrom, initialTo } = {})
   // navigating back from another dashboard) reuses whatever this session already
   // fetched (see sessionLoad.js) instead of re-downloading and re-parsing the whole
   // ~7,000-row apps_feed cache every single time.
-  // A copy of the last full read is kept in this browser (IndexedDB). The table only
-  // changes once a day, so a later visit paints that copy at once and asks only for
-  // the sync time: if it is unchanged, nothing else is downloaded.
-  const IDB_KEY = 'apps_feed_rows_v1'
-  // Fastest path first: the one-file snapshot written after each sync, used only if its
-  // sync time equals the table's. Otherwise the table is read in 4 parallel shards.
-  const fetchFull = () => Promise.all([fetchAppsSnapshot(), fetchAppsCacheSyncedAt()])
-    .then(([snap, live]) => (snap && live && snap.syncedAt && snap.syncedAt.getTime() === live.getTime())
-      ? [snap.rows, live]
-      : Promise.all([fetchAppsCacheRows(), live ? Promise.resolve(live) : fetchAppsCacheSyncedAt()]))
-    .then(([r, s]) => {
-      setRows(r); setSyncedAt(s); setError('')
-      setSession('apps_feed_v1', { rows: r, syncedAt: s })
-      if (r.length) idbSet(IDB_KEY, { rows: r, syncedAt: s ? s.toISOString() : null })
-    })
-  const load = async (force) => {
-    if (!force) {
-      const cached = getSession('apps_feed_v1')
-      if (cached) { setRows(cached.data.rows); setSyncedAt(cached.data.syncedAt); setLoading(false); setError(''); return }
-      const snap = await idbGet(IDB_KEY)
-      if (snap && Array.isArray(snap.rows) && snap.rows.length) {
-        const snapSynced = snap.syncedAt ? new Date(snap.syncedAt) : null
-        setRows(snap.rows); setSyncedAt(snapSynced); setLoading(false); setError('')
-        const live = await fetchAppsCacheSyncedAt()
-        if (live && snapSynced && live.getTime() === snapSynced.getTime()) {
-          setSession('apps_feed_v1', { rows: snap.rows, syncedAt: snapSynced })
-          return
-        }
-        // A newer sync exists (or the check failed): refresh quietly behind the copy.
-        fetchFull().catch(() => {})
-        return
-      }
+  // Loading (2026-12-12):
+  // 1. This tab's session cache, if the page was already open this session.
+  // 2. Else this browser's copy (IndexedDB, at most 24 h old, stored as the small
+  //    gzipped snapshot parts): painted at once, then checked. If the server's files are
+  //    still at the same stamp nothing is downloaded; otherwise it refreshes behind the
+  //    copy with a "Refreshing" note, or a "Couldn't refresh" note with Retry.
+  // 3. Else (first visit, or Refresh) the 8 snapshot parts from Quantum's own server, with
+  //    a progress bar; if they aren't current, the table is read in 4 parallel shards.
+  // Every load can be cancelled: leaving the page, or a newer load, aborts the older one.
+  const COPY_KEY = 'apps_feed_copy_v2'
+  const rowsRef = useRef(null)
+  rowsRef.current = rows
+  const abortRef = useRef(null)
+  const mountedRef = useRef(false)
+  const [progress, setProgress] = useState(null)
+  const [notice, setNotice] = useState(null) // null | 'refreshing' | 'refresh-failed'
+  const paint = (r, s) => { setRows(r); setSyncedAt(s); setError('') }
+  const fetchLatest = async (signal, onProgress) => {
+    const [snap, live] = await Promise.all([
+      fetchSnapshot('apps', APPS_PARTS, { signal, onProgress }),
+      fetchAppsCacheSyncedAt(),
+    ])
+    if (snap) {
+      const r = []
+      for (const f of snap.files) r.push(...rowsFromFile(f.file))
+      return { rows: r, syncedAt: live, version: snap.versions['0'], parts: snap.files.map(f => f.buf) }
     }
-    setLoading(true); setError('')
-    fetchFull()
-      .catch(e => setError(String(e.message || e)))
-      .finally(() => setLoading(false))
+    const r = await fetchAppsCacheRows({ signal })
+    return { rows: r, syncedAt: live, version: null, parts: null }
   }
-  useEffect(() => { load(false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const keep = got => {
+    setSession('apps_feed_v1', { rows: got.rows, syncedAt: got.syncedAt })
+    if (!got.rows.length) return
+    const save = async () => {
+      const parts = got.parts || [await packRowsAsPart(got.rows)]
+      await idbSet(COPY_KEY, { v: 2, ts: Date.now(), version: got.version, syncedAt: got.syncedAt ? got.syncedAt.toISOString() : null, parts })
+    }
+    const idle = window.requestIdleCallback || (fn => setTimeout(fn, 200))
+    idle(() => { save().catch(() => {}) })
+  }
+  const load = async (force) => {
+    if (abortRef.current) abortRef.current.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
+    const alive = () => mountedRef.current && !ac.signal.aborted
+    const showing = rowsRef.current && rowsRef.current.length > 0
+    setError('')
+    try {
+      if (!force) {
+        const cached = getSession('apps_feed_v1')
+        if (cached) { paint(cached.data.rows, cached.data.syncedAt); setLoading(false); return }
+        const copy = await idbGet(COPY_KEY)
+        if (!alive()) return
+        if (isCopyUsable(copy)) {
+          const copied = await rowsFromCopy(copy).catch(() => null)
+          if (!alive()) return
+          if (copied && copied.length) {
+            const copySynced = copy.syncedAt ? new Date(copy.syncedAt) : null
+            paint(copied, copySynced)
+            setLoading(false)
+            setNotice('refreshing')
+            const m = await fetchSnapshotManifest('apps', APPS_PARTS, { signal: ac.signal })
+            if (!alive()) return
+            const liveSynced = m ? null : await fetchAppsCacheSyncedAt()
+            if (!alive()) return
+            const live = m ? { version: m.parts['0'].version } : { syncedAt: liveSynced ? liveSynced.toISOString() : null }
+            if (copyMatches(copy, live)) {
+              setSession('apps_feed_v1', { rows: copied, syncedAt: copySynced })
+              setNotice(null)
+              return
+            }
+            const got = await fetchLatest(ac.signal)
+            if (!alive()) return
+            // The table is never legitimately empty (the sync refuses to write 0 rows), so an
+            // empty answer is a failed refresh, never a reason to drop the copy on screen.
+            if (!got.rows.length) throw new Error('Refresh returned no rows')
+            paint(got.rows, got.syncedAt); keep(got); setNotice(null)
+            return
+          }
+        }
+      }
+      if (showing) setNotice('refreshing')
+      else { setLoading(true); setProgress(0) }
+      const got = await fetchLatest(ac.signal, p => { if (alive()) setProgress(p) })
+      if (!alive()) return
+      if (showing && !got.rows.length) throw new Error('Refresh returned no rows')
+      paint(got.rows, got.syncedAt); keep(got); setNotice(null)
+    } catch (e) {
+      if (!alive() || (e && e.name === 'AbortError')) return
+      if (rowsRef.current && rowsRef.current.length) setNotice('refresh-failed')
+      else setError(String((e && e.message) || e))
+    } finally {
+      if (alive()) { setLoading(false); setProgress(null) }
+    }
+  }
+  useEffect(() => {
+    mountedRef.current = true
+    idbDelete('apps_feed_rows_v1') // the 2026-12-12 morning copy: full rows, no expiry
+    load(false)
+    return () => { mountedRef.current = false; if (abortRef.current) abortRef.current.abort() }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const dateFrom = customFrom ? new Date(customFrom + 'T00:00:00') : null
   const dateTo = customTo ? new Date(customTo + 'T23:59:59') : null
@@ -517,10 +582,13 @@ export default function AppsDashboard({ embedded, initialFrom, initialTo } = {})
               )}
             </div>
             <button
+              type="button"
               onClick={() => load(true)}
-              style={{ fontSize: 12.5, fontWeight: 700, color: C.text, background: 'var(--card)', border: '1px solid var(--card-border)', borderRadius: 8, padding: '7px 14px', cursor: 'pointer', fontFamily: FONT }}
+              disabled={loading || notice === 'refreshing'}
+              aria-busy={loading || notice === 'refreshing'}
+              style={{ fontSize: 12.5, fontWeight: 700, color: C.text, background: 'var(--card)', border: '1px solid var(--card-border)', borderRadius: 8, padding: '7px 14px', minHeight: 32, cursor: (loading || notice === 'refreshing') ? 'default' : 'pointer', opacity: (loading || notice === 'refreshing') ? 0.6 : 1, fontFamily: FONT, transition: 'opacity 150ms ease' }}
             >
-              Refresh
+              {loading || notice === 'refreshing' ? 'Refreshing…' : 'Refresh'}
             </button>
             {rows && <ExportButton filename="apps" data={exportRows} />}
           </div>
@@ -537,8 +605,13 @@ export default function AppsDashboard({ embedded, initialFrom, initialTo } = {})
             </div>
           )}
 
+          {notice && !loading && (
+            <LoadNotice state={notice} copyTime={syncedAt} onRetry={() => load(true)} />
+          )}
           {loading ? (
-            <InlineLoader label="Loading Apps" height={400} />
+            progress != null
+              ? <LoadNotice state="loading" label="Loading applications" progress={progress} />
+              : <InlineLoader label="Loading Apps" height={400} />
           ) : (
             <>
               <div className="lq-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: 12 }}>

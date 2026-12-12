@@ -834,13 +834,13 @@ jobs:
 
       # 2026-12-12: one gzipped file per calendar month of overall_bq_daily (all-zero rows
       # left out, the same filter as the page's live read), in Supabase Storage, private
-      # bucket quantum-cache, folder overall/. The page's first visit downloads the one or
-      # two months it needs instead of paging the table (see overall_bq_snapshot in
-      # api/crm-leads.js). overall/manifest.json is written LAST and carries the table's
-      # newest synced_at; the server hands out links only when that equals the table's
-      # newest synced_at right now, so a failed or half-finished run just means the page
-      # reads the table live as before. Keep COLS in step with BQ_COLUMNS in
-      # src/lib/overallBqCache.js.
+      # bucket quantum-cache, folder overall/. Each file records the month's change stamp
+      # (public.cache_versions 'overall_bq_daily:YYYY-MM', bumped by a trigger on any write,
+      # hand edits included; supabase/sql/cache_versions_setup.sql), read before and after
+      # the month is read so a write in between can't slip in. overall/manifest.json
+      # (v 2, per-month bytes + stamp) is written LAST. lib/snapshotServe.mjs serves a month
+      # only while its stamp still matches; otherwise the page reads the table live.
+      # Keep COLS in step with BQ_COLUMNS in src/lib/overallBqCache.js.
       - name: Build the Overall month snapshot files
         env:
           PYTHONUNBUFFERED: '1'
@@ -887,9 +887,9 @@ jobs:
                       time.sleep(3 * (attempt + 1))
               raise SystemExit('Could not read %s: %r' % (path[:80], last))
 
-          def newest_synced_at():
-              j = get_json('/rest/v1/' + TABLE + '?select=synced_at&order=synced_at.desc&limit=1')
-              return j[0]['synced_at'] if j else None
+          def stamps():
+              rows = get_json('/rest/v1/cache_versions?select=part_key,version&part_key=like.' + urllib.parse.quote('overall_bq_daily:*'))
+              return {r['part_key'].split(':', 1)[1]: r['version'] for r in rows}
 
           def bound(direction):
               j = get_json('/rest/v1/' + TABLE + '?select=lead_date_iso&lead_date_iso=not.is.null&order=lead_date_iso.' + direction + '&limit=1')
@@ -940,36 +940,53 @@ jobs:
 
           try:
               manifest = json.loads(call('/storage/v1/object/' + BUCKET + '/overall/manifest.json'))
-              if manifest.get('v') != 1:
-                  manifest = {'v': 1, 'months': {}}
+              if manifest.get('v') != 2 or not isinstance(manifest.get('parts'), dict):
+                  manifest = {'v': 2, 'parts': {}}
           except Exception:
-              manifest = {'v': 1, 'months': {}}
+              manifest = {'v': 2, 'parts': {}}
 
           lo, hi = bound('asc'), bound('desc')
           if not lo or not hi:
               raise SystemExit('overall_bq_daily is empty; no snapshot written.')
           every = months_between(lo, hi)
+          now_stamps = stamps()
           window_start = (datetime.now(timezone.utc) - timedelta(days=22)).strftime('%Y-%m-%d')
           if ALL:
               todo = every
           else:
-              todo = [mk for mk in every if month_end(mk) >= window_start or mk not in manifest['months']]
+              # Rebuild the sync window, plus any month whose file is missing or older than its stamp.
+              todo = [mk for mk in every if month_end(mk) >= window_start or mk not in manifest['parts']
+                      or manifest['parts'][mk].get('version') != now_stamps.get(mk)]
           print('Months to build:', todo)
 
+          skipped = []
           for mk in todo:
-              rows = read_month(mk)
-              body = gzip.compress(json.dumps({'v': 1, 'month': mk, 'cols': COLS + ['lead_date_iso'], 'rows': rows},
-                                              separators=(',', ':')).encode('utf-8'), 9)
-              call('/storage/v1/object/' + BUCKET + '/overall/' + mk + '.json.gz', 'POST', body,
-                   {'Content-Type': 'application/gzip', 'x-upsert': 'true', 'cache-control': 'no-cache'}, timeout=300)
-              manifest['months'][mk] = {'rows': len(rows), 'bytes': len(body)}
-              print(mk, 'rows', len(rows), 'gzipped bytes', len(body))
+              built = False
+              for attempt in range(2):
+                  before = stamps().get(mk)
+                  if not before:
+                      break
+                  rows = read_month(mk)
+                  after = stamps().get(mk)
+                  if before != after:
+                      print(mk, 'changed while being read; retrying')
+                      continue
+                  body = gzip.compress(json.dumps({'v': 2, 'version': before, 'month': mk, 'cols': COLS + ['lead_date_iso'], 'rows': rows},
+                                                  separators=(',', ':')).encode('utf-8'), 9)
+                  call('/storage/v1/object/' + BUCKET + '/overall/' + mk + '.json.gz', 'POST', body,
+                       {'Content-Type': 'application/gzip', 'x-upsert': 'true', 'cache-control': 'no-cache'}, timeout=300)
+                  manifest['parts'][mk] = {'rows': len(rows), 'bytes': len(body), 'version': before}
+                  print(mk, 'rows', len(rows), 'gzipped bytes', len(body), 'stamp', before)
+                  built = True
+                  break
+              if not built:
+                  skipped.append(mk)
+                  manifest['parts'].pop(mk, None)
 
-          manifest['months'] = {k: v for k, v in manifest['months'].items() if k in every}
-          manifest['synced_at'] = newest_synced_at()
+          manifest['parts'] = {k: v for k, v in manifest['parts'].items() if k in every}
           manifest['built_at'] = datetime.now(timezone.utc).isoformat()
           call('/storage/v1/object/' + BUCKET + '/overall/manifest.json', 'POST',
                json.dumps(manifest).encode('utf-8'),
                {'Content-Type': 'application/json', 'x-upsert': 'true', 'cache-control': 'no-cache'})
-          print('Manifest written; synced_at', manifest['synced_at'], '| months', len(manifest['months']))
+          print('Manifest written | months', len(manifest['parts']), '| skipped', skipped)
           PYEOF

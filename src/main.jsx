@@ -5,6 +5,7 @@ import { GoogleOAuthProvider } from '@react-oauth/google'
 import { AuthProvider } from './hooks/useAuth'
 import App from './App'
 import './index.css'
+import { prefetchRouteCode } from './lib/routePrefetch'
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || 'YOUR_CLIENT_ID'
 
@@ -17,6 +18,9 @@ const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || 'YOUR_CLIENT_I
 window.addEventListener('vite:preloadError', () => {
     window.location.reload()
 })
+
+// Fetch the opening page's code alongside the sign-in check, not after it.
+prefetchRouteCode(window.location.pathname)
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

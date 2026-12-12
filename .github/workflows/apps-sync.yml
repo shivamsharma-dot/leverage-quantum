@@ -379,27 +379,29 @@ jobs:
           print('Sync complete.')
           PYEOF
 
-      # 2026-12-12: one gzipped file of the whole table, so the Apps page's first visit
-      # downloads a few MB in one go instead of ~16 database reads (4-7 s each when the
-      # database is cold). Stored in Supabase Storage (private bucket quantum-cache), which
-      # does not count toward the 500 MB database limit. The page only uses it when its
-      # synced_at equals the table's, so a stale or missing file just falls back to the
-      # normal read. Keep COLS in step with SELECT in src/lib/appsCache.js.
-      - name: Build the Apps snapshot file
+      # 2026-12-12: the whole table as 8 gzipped part files (row_key's first hex
+      # character 0-1 / 2-3 / ... / e-f, each about 0.8 MB, under Vercel's 4.5 MB response
+      # cap because the files are served through Quantum's own server, never a public link)
+      # in Supabase Storage, private bucket quantum-cache, folder apps/. Every file records
+      # the 'apps_feed' change stamp (public.cache_versions, bumped by a trigger on any write,
+      # hand edits included), read before and after the table is read; apps/manifest.json
+      # is written LAST. lib/snapshotServe.mjs serves files only while the stamp still
+      # matches. Keep COLS in step with SELECT in src/lib/appsCache.js.
+      - name: Build the Apps snapshot files
         env:
           SB_URL: https://tsyekthwthxszmsgqfej.supabase.co
           SB_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           PYTHONUNBUFFERED: "1"
         run: |
           python3 << 'PYEOF'
-          import json, os, gzip, urllib.request, urllib.parse, urllib.error
+          import json, os, gzip, time, urllib.request, urllib.parse, urllib.error
+          from datetime import datetime, timezone
 
           SB_URL = os.environ['SB_URL']
           SB_KEY = os.environ['SB_KEY']
           if not SB_KEY:
               raise SystemExit('SUPABASE_SERVICE_ROLE_KEY is missing.')
           BUCKET = 'quantum-cache'
-          OBJECT = 'apps_feed.json.gz'
           COLS = ['user_id_uuid', 'destination_country', 'destination_country_group', 'destination_country_original',
                   'intake_category', 'intake_date', 'school_name', 'course_name', 'first_app_submitted_at',
                   'first_app_month', 'first_app_date', 'prospect_id', 'opportunity_id', 'source', 'vertical',
@@ -413,44 +415,79 @@ jobs:
               with urllib.request.urlopen(req, timeout=timeout) as r:
                   return r.read()
 
-          synced = json.loads(call('/rest/v1/apps_feed?select=synced_at&order=synced_at.desc&limit=1'))
-          if not synced:
-              raise SystemExit('apps_feed is empty; no snapshot written.')
-          synced_at = synced[0]['synced_at']
-
-          rows, cursor = [], None
-          while True:
-              q = {'select': ','.join(COLS) + ',row_key', 'order': 'row_key.asc', 'limit': '5000'}
-              if cursor:
-                  q['row_key'] = 'gt.' + cursor
-              page = None
-              for attempt in range(4):
+          def get_json(path):
+              last = None
+              for attempt in range(5):
                   try:
-                      page = json.loads(call('/rest/v1/apps_feed?' + urllib.parse.urlencode(q)))
-                      break
+                      return json.loads(call(path))
                   except Exception as e:
-                      print('page read failed, retrying:', repr(e))
-              if page is None:
-                  raise SystemExit('Could not read apps_feed; no snapshot written.')
-              if not page:
-                  break
-              rows.extend([[r.get(c) for c in COLS] for r in page])
-              cursor = page[-1]['row_key']
-              if len(page) < 5000:
-                  break
+                      last = e
+                      print('read failed, retrying:', repr(e)[:200])
+                      time.sleep(3 * (attempt + 1))
+              raise SystemExit('Could not read %s: %r' % (path[:80], last))
 
-          body = gzip.compress(json.dumps({'v': 1, 'synced_at': synced_at, 'cols': COLS, 'rows': rows},
-                                          separators=(',', ':')).encode('utf-8'), 9)
-          print('Snapshot rows:', len(rows), '| gzipped bytes:', len(body), '| synced_at:', synced_at)
+          def stamp():
+              j = get_json('/rest/v1/cache_versions?select=version&part_key=eq.apps_feed')
+              return j[0]['version'] if j else None
+
+          def read_all():
+              rows, cursor = [], None
+              while True:
+                  q = {'select': ','.join(COLS) + ',row_key', 'order': 'row_key.asc', 'limit': '10000'}
+                  if cursor:
+                      q['row_key'] = 'gt.' + cursor
+                  page = get_json('/rest/v1/apps_feed?' + urllib.parse.urlencode(q))
+                  if not page:
+                      break
+                  rows.extend(page)
+                  cursor = page[-1]['row_key']
+                  if len(page) < 10000:
+                      break
+              return rows
+
+          version, rows = None, None
+          for attempt in range(2):
+              before = stamp()
+              if not before:
+                  raise SystemExit('No apps_feed stamp in cache_versions; run supabase/sql/cache_versions_setup.sql.')
+              data = read_all()
+              if stamp() == before:
+                  version, rows = before, data
+                  break
+              print('apps_feed changed while being read; retrying')
+          if version is None:
+              raise SystemExit('apps_feed kept changing; no snapshot written.')
+          if not rows:
+              raise SystemExit('apps_feed is empty; no snapshot written.')
+
+          parts = {str(i): [] for i in range(8)}
+          for r in rows:
+              parts[str(int(r['row_key'][0], 16) // 2)].append([r.get(c) for c in COLS])
 
           try:
               call('/storage/v1/bucket', 'POST', json.dumps({'id': BUCKET, 'name': BUCKET, 'public': False}).encode(),
                    {'Content-Type': 'application/json'})
-              print('Created bucket', BUCKET)
           except urllib.error.HTTPError as e:
-              print('Bucket exists or not created:', e.code, e.read()[:200])
+              print('Bucket exists or not created:', e.code)
 
-          call('/storage/v1/object/' + BUCKET + '/' + OBJECT, 'POST', body,
-               {'Content-Type': 'application/gzip', 'x-upsert': 'true', 'cache-control': 'no-cache'}, timeout=300)
-          print('Uploaded', BUCKET + '/' + OBJECT)
+          manifest = {'v': 2, 'parts': {}}
+          for p, prow in parts.items():
+              body = gzip.compress(json.dumps({'v': 2, 'version': version, 'part': p, 'cols': COLS, 'rows': prow},
+                                              separators=(',', ':')).encode('utf-8'), 9)
+              call('/storage/v1/object/' + BUCKET + '/apps/' + p + '.json.gz', 'POST', body,
+                   {'Content-Type': 'application/gzip', 'x-upsert': 'true', 'cache-control': 'no-cache'}, timeout=300)
+              manifest['parts'][p] = {'rows': len(prow), 'bytes': len(body), 'version': version}
+              print('part', p, 'rows', len(prow), 'gzipped bytes', len(body))
+
+          manifest['built_at'] = datetime.now(timezone.utc).isoformat()
+          call('/storage/v1/object/' + BUCKET + '/apps/manifest.json', 'POST', json.dumps(manifest).encode('utf-8'),
+               {'Content-Type': 'application/json', 'x-upsert': 'true', 'cache-control': 'no-cache'})
+          print('Manifest written | rows', len(rows), '| stamp', version)
+
+          # The 2026-12-12 single-file copy is no longer read by anything.
+          try:
+              call('/storage/v1/object/' + BUCKET + '/apps_feed.json.gz', 'DELETE')
+              print('Removed the old single-file snapshot')
+          except urllib.error.HTTPError as e:
+              print('Old single-file snapshot not removed:', e.code)
           PYEOF

@@ -67,6 +67,9 @@ const ROUTE_COMPONENT = {
   '/dashboard/whatsapp': 'WhatsAppDashboard',
   '/dashboard/meta-ads': 'MetaAdsDashboard',
   '/dashboard/leverage-careers': 'LeverageCareersDashboard',
+  '/dashboard/apps': 'AppsDashboard',
+  '/dashboard/live-qls': 'LiveQLsDashboard',
+  '/dashboard/not-attempted': 'NotAttemptedDashboard',
   '/dashboard/google-ads': 'GoogleAdsDashboard',
   '/ask-ai': 'AskAI',
   '/dashboard/agents': 'AgentsDashboard',
@@ -82,6 +85,22 @@ const ROUTE_COMPONENT = {
 }
 
 const warmed = new Set()
+
+// Which page code a route needs (query string ignored), or null.
+export function routeCodeKey(path) {
+  const base = String(path || '').split('?')[0]
+  return ROUTE_COMPONENT[base] || null
+}
+
+// Start downloading the current route's page code at app start, in parallel with the
+// sign-in check, instead of only after it (2026-12-12). Code only, never data: page
+// code is the same public bundle for everyone, so this needs no sign-in.
+export function prefetchRouteCode(path) {
+  const key = routeCodeKey(path)
+  if (!key || warmed.has(key)) return
+  warmed.add(key)
+  COMPONENT_IMPORTS[key]().catch(() => { warmed.delete(key) })
+}
 
 // Warm a single route's chunk (e.g. on sidebar hover/focus). Safe to call
 // repeatedly - only fetches once per session.

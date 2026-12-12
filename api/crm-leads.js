@@ -4672,7 +4672,7 @@ function overallBqCacheSet(key, data) {
 // deeper. overall_bq_prewarm had the same problem from the opposite
 // direction: gated on 'overall' (the SHEET-based Overall page), a
 // different dashboardId than the one it actually serves.
-const OVERALL_BQ_READ_MODES = ['overall_bq_rows', 'overall_bq_agg_rows', 'overall_bq_bounds', 'overall_bq_synced_at', 'overall_bq_prewarm', 'overall_bq_snapshot']
+const OVERALL_BQ_READ_MODES = ['overall_bq_rows', 'overall_bq_agg_rows', 'overall_bq_bounds', 'overall_bq_synced_at', 'overall_bq_prewarm']
 
 async function handleBigQuery(req, res, me) {
   const auth = await import('../lib/auth.mjs')
@@ -4834,52 +4834,6 @@ async function handleBigQuery(req, res, me) {
   // OVERALL_BQ_READ_MODES is module-scope now (see its declaration above
   // handleBigQuery, next to the gate) -- includes 'overall_bq_prewarm' too,
   // which is harmless here since that mode already returned earlier above.
-  // 2026-12-12: signed links to the per-month snapshot files that overall-bq-sync.yml
-  // writes to Supabase Storage (quantum-cache/overall/<YYYY-MM>.json.gz). Links are given
-  // only when overall/manifest.json was built from the table as it stands right now (its
-  // synced_at equals the table's newest synced_at, read uncached) and lists every month
-  // asked for; otherwise { fresh: false } and the page reads the table live as before.
-  if (mode === 'overall_bq_snapshot') {
-    res.setHeader('Cache-Control', 'private, no-store')
-    const months = String((req.query || {}).months || '').split(',').filter(m => /^\d{4}-\d{2}$/.test(m))
-    if (!months.length || months.length > 24) return res.status(400).json({ error: 'months must be 1-24 YYYY-MM values' })
-    const base = process.env.SUPABASE_URL
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-    const H = { apikey: key, Authorization: 'Bearer ' + key }
-    try {
-      const { supabaseAdmin } = await import('../lib/auth.mjs')
-      const [tr, mr] = await Promise.all([
-        supabaseAdmin('overall_bq_daily?select=synced_at&order=synced_at.desc&limit=1', { signal: AbortSignal.timeout(10000) }),
-        fetch(base + '/storage/v1/object/quantum-cache/overall/manifest.json', { headers: H, signal: AbortSignal.timeout(10000) }),
-      ])
-      if (!tr.ok || !mr.ok) return res.status(200).json({ fresh: false, reason: 'read ' + tr.status + '/' + mr.status })
-      const t = await tr.json()
-      const manifest = await mr.json()
-      const tableSynced = t[0] && t[0].synced_at ? Date.parse(t[0].synced_at) : NaN
-      const fileSynced = manifest && manifest.synced_at ? Date.parse(manifest.synced_at) : NaN
-      if (!(tableSynced === fileSynced)) return res.status(200).json({ fresh: false, reason: 'stale' })
-      const have = (manifest && manifest.months) || {}
-      if (months.some(m => !have[m])) return res.status(200).json({ fresh: false, reason: 'missing month' })
-      const sr = await fetch(base + '/storage/v1/object/sign/quantum-cache', {
-        method: 'POST',
-        headers: Object.assign({ 'Content-Type': 'application/json' }, H),
-        body: JSON.stringify({ expiresIn: 300, paths: months.map(m => 'overall/' + m + '.json.gz') }),
-        signal: AbortSignal.timeout(10000),
-      })
-      if (!sr.ok) return res.status(200).json({ fresh: false, reason: 'sign ' + sr.status })
-      const signed = await sr.json()
-      const urls = {}
-      for (const x of (Array.isArray(signed) ? signed : [])) {
-        const m = /overall\/(\d{4}-\d{2})\.json\.gz/.exec(x.path || '')
-        const u = x.signedURL || x.signedUrl
-        if (m && u && !x.error) urls[m[1]] = base + '/storage/v1' + u
-      }
-      if (months.some(m => !urls[m])) return res.status(200).json({ fresh: false, reason: 'sign incomplete' })
-      return res.status(200).json({ fresh: true, syncedAt: manifest.synced_at, urls })
-    } catch (e) {
-      return res.status(200).json({ fresh: false, reason: 'error' })
-    }
-  }
   if (OVERALL_BQ_READ_MODES.includes(mode)) {
     const { supabaseAdmin } = await import('../lib/auth.mjs')
     const { since, until, sources } = req.query || {}
@@ -6966,33 +6920,6 @@ const SB_CACHE_TABLES = {
   overall_funnel_daily: ['marketing_performance', 'overall', 'overall_bigquery'],
 }
 const SB_CACHE_MAX = 5000
-// A short-lived signed link to the gzipped Apps snapshot that .github/workflows/
-// apps-sync.yml writes to Supabase Storage (private bucket quantum-cache) after each
-// sync. The browser downloads it straight from Storage: one file of a few MB instead
-// of ~16 database reads, and no Vercel 4.5 MB response limit. The page checks the
-// file's synced_at against the table before trusting it.
-async function handleAppsSnapshot(req, res, me, canAccessDashboard) {
-  res.setHeader('Cache-Control', 'private, no-store')
-  if (!SB_CACHE_TABLES.apps_feed.some(id => canAccessDashboard(me.role, id))) return res.status(403).json({ error: 'Forbidden' })
-  const base = process.env.SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-  try {
-    const r = await fetch(base + '/storage/v1/object/sign/quantum-cache/apps_feed.json.gz', {
-      method: 'POST',
-      headers: { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expiresIn: 300 }),
-      signal: AbortSignal.timeout(10000),
-    })
-    if (!r.ok) return res.status(404).json({ error: 'No snapshot (' + r.status + ')' })
-    const j = await r.json()
-    const path = j.signedURL || j.signedUrl
-    if (!path) return res.status(404).json({ error: 'No snapshot' })
-    return res.status(200).json({ url: base + '/storage/v1' + path })
-  } catch (e) {
-    return res.status(504).json({ error: 'Snapshot link timed out' })
-  }
-}
-
 async function handleSbCache(req, res, me, canAccessDashboard) {
   res.setHeader('Cache-Control', 'private, no-store')
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' })
@@ -7165,10 +7092,41 @@ export default async function handler(req, res) {
     if (await limited(res, 'sbcache:' + me.email, 600, 3000)) return
     return handleSbCache(req, res, me, canAccessDashboard)
   }
-  if ((req.query && req.query.source) === 'apps_snapshot') {
+  // Snapshot files (Overall months, Apps parts) written by the sync workflows to
+  // Supabase Storage; served through here only, never as a public link. See
+  // lib/snapshotServe.mjs. Each kind is gated on the same pages as its table.
+  if ((req.query && req.query.source) === 'snapshot') {
+    const kindName = String((req.query && req.query.kind) || '')
+    const pages = kindName === 'overall' ? ['overall_bigquery', 'marketing_review'] : kindName === 'apps' ? SB_CACHE_TABLES.apps_feed : null
+    if (!pages) return res.status(400).json({ error: 'Unknown snapshot kind' })
+    if (!pages.some(id => canAccessDashboard(me.role, id))) return res.status(403).json({ error: 'Forbidden' })
     const { limited } = await import('../lib/rateLimit.mjs')
-    if (await limited(res, 'apps-snapshot:' + me.email, 600, 60)) return
-    return handleAppsSnapshot(req, res, me, canAccessDashboard)
+    if (await limited(res, 'snapshot:' + me.email, 600, 600)) return
+    const { handleSnapshot } = await import('../lib/snapshotServe.mjs')
+    const { supabaseAdmin } = await import('../lib/auth.mjs')
+    const base = process.env.SUPABASE_URL
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+    return handleSnapshot(req, res, {
+      readVersions: async (kind, parts) => {
+        const keyOf = p => kind === 'apps' ? 'apps_feed' : 'overall_bq_daily:' + p
+        const list = '(' + [...new Set(parts.map(keyOf))].map(k => '"' + k + '"').join(',') + ')'
+        const r = await supabaseAdmin('cache_versions?select=part_key,version&part_key=in.' + encodeURIComponent(list), { signal: AbortSignal.timeout(10000) })
+        if (!r.ok) return {}
+        const byKey = Object.fromEntries((await r.json()).map(x => [x.part_key, x.version]))
+        return Object.fromEntries(parts.map(p => [p, byKey[keyOf(p)] || null]))
+      },
+      readObject: async path => {
+        try {
+          const r = await fetch(base + '/storage/v1/object/quantum-cache/' + path, {
+            headers: { apikey: key, Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000),
+          })
+          if (!r.ok) return { ok: false, status: r.status, buffer: null }
+          return { ok: true, status: 200, buffer: Buffer.from(await r.arrayBuffer()) }
+        } catch (e) {
+          return { ok: false, status: 504, buffer: null }
+        }
+      },
+    })
   }
   if ((req.query && req.query.source) === 'leadsquared') return handleLeadSquared(req, res, me)
   if ((req.query && req.query.source) === 'bigquery') return handleBigQuery(req, res, me)

@@ -35,13 +35,14 @@
 //      every read here orders by row_key, the table's primary key.
 
 import { sbProxyFetch } from './sbProxy'
+import { friendlyReadError } from './httpErrors'
 const TABLE = 'leverage_careers_v2_daily'
 const SELECT = 'lead_date,source,sub_source,campaign,total_leads,total_interested,won,won_snapshot,spend'
 
 
 async function sbGet(params, extraHeaders) {
   const r = await sbProxyFetch(TABLE, params, extraHeaders)
-  if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + ')')
+  if (!r.ok) throw new Error(friendlyReadError(TABLE, r.status, await r.text().catch(() => '')))
   const j = await r.json()
   if (!Array.isArray(j)) throw new Error(TABLE + ' returned a non-array response')
   return j
@@ -54,7 +55,7 @@ async function sbGetPage(params, cursor) {
   if (cursor != null) p.set('row_key', 'gt.' + cursor)
   p.set('limit', String(PAGE))
   const r = await sbProxyFetch(TABLE, p)
-  if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + ')')
+  if (!r.ok) throw new Error(friendlyReadError(TABLE, r.status, await r.text().catch(() => '')))
   const rows = await r.json()
   if (!Array.isArray(rows)) throw new Error(TABLE + ' returned a non-array response')
   return rows

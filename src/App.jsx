@@ -9,6 +9,7 @@ import { COMPONENT_IMPORTS, prefetchAllRoutes } from './lib/routePrefetch'
 import { canAccessDashboard } from '../shared/access.mjs'
 import { PresentationProvider } from './lib/presentationContext.jsx'
 import { PAGE_LIST } from './lib/pageList'
+import AuthUnavailable from './components/AuthUnavailable'
 const DashboardHome = lazy(COMPONENT_IMPORTS.DashboardHome)
 const OverallDashboard = lazy(COMPONENT_IMPORTS.OverallDashboard)
 const ROASDashboard = lazy(COMPONENT_IMPORTS.ROASDashboard)
@@ -149,7 +150,7 @@ const DASHBOARD_FALLBACK_ORDER = [
 ]
 
 function ProtectedRoute({ children, dashboardId }) {
-  const { user, loading, hiddenPages, prefsReady, refreshUser } = useAuth()
+  const { user, loading, authUnavailable, retryAuth, hiddenPages, prefsReady, refreshUser } = useAuth()
   const location = useLocation(); /* A1: warm the Summary page cache -- but ONLY while actually on Summary.
      This used to fire on EVERY route, so three sheet CSV downloads
      (googleleads / Qlops / QLSnapshot) plus three Meta Graph /insights calls
@@ -221,6 +222,7 @@ function ProtectedRoute({ children, dashboardId }) {
   }, [])
 
   if (loading) return null
+  if (!user && authUnavailable) return <AuthUnavailable onRetry={retryAuth} />
   if (!user) return <Navigate to="/login" replace />
   // Wait for the real, server-verified hidden_pages list before deciding anything
   // below -- hiddenPages starts seeded from localStorage (a fast-paint cache) but

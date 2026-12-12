@@ -29,6 +29,8 @@
 //      every read here orders by row_key, the table's primary key.
 
 import { sbProxyFetch } from './sbProxy'
+import { friendlyReadError } from './httpErrors'
+import { gunzipJson, rowsFromFile } from './snapshotRows'
 const TABLE = 'apps_feed'
 const SELECT = 'user_id_uuid,destination_country,destination_country_group,destination_country_original,intake_category,intake_date,school_name,course_name,first_app_submitted_at,first_app_month,first_app_date,prospect_id,opportunity_id,source,vertical,country2,futwork_human,futwork_ai,sub_source,opp_first_campaign_name'
 
@@ -42,7 +44,7 @@ const SELECT = 'user_id_uuid,destination_country,destination_country_group,desti
 // into the same unhelpful message.
 async function sbGet(params, extraHeaders) {
   const r = await sbProxyFetch(TABLE, params, extraHeaders)
-  if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + '): ' + await r.text())
+  if (!r.ok) throw new Error(friendlyReadError(TABLE, r.status, await r.text().catch(() => '')))
   const j = await r.json()
   if (!Array.isArray(j)) throw new Error(TABLE + ' returned a non-array response')
   return j
@@ -54,25 +56,28 @@ const PAGE = 4000
 
 // One shard of the table: row_key in [lo, hi) and after the cursor. row_key is an
 // md5 (hex), so splitting on its first character gives evenly sized shards.
-async function sbGetPage(cursor, lo, hi) {
+async function sbGetPage(cursor, lo, hi, signal) {
   const p = new URLSearchParams({ select: SELECT + ',row_key', order: 'row_key.asc', limit: String(PAGE) })
   const conds = []
   if (cursor != null) conds.push('row_key.gt.' + cursor)
   else if (lo) conds.push('row_key.gte.' + lo)
   if (hi) conds.push('row_key.lt.' + hi)
   if (conds.length) p.set('and', '(' + conds.join(',') + ')')
-  const r = await sbProxyFetch(TABLE, p)
-  if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + '): ' + await r.text())
+  const r = await sbProxyFetch(TABLE, p, { signal })
+  if (!r.ok) throw new Error(friendlyReadError(TABLE, r.status, await r.text().catch(() => '')))
   const rows = await r.json()
   if (!Array.isArray(rows)) throw new Error(TABLE + ' returned a non-array response')
   return rows
 }
 
-async function sbGetPageRetry(cursor, lo, hi, attempts = 3, delay = 400) {
+async function sbGetPageRetry(cursor, lo, hi, signal, attempts = 3, delay = 400) {
   let lastErr
   for (let i = 0; i < attempts; i++) {
-    try { return await sbGetPage(cursor, lo, hi) }
-    catch (e) { lastErr = e; if (i < attempts - 1) await new Promise(res => setTimeout(res, delay * (i + 1))) }
+    try { return await sbGetPage(cursor, lo, hi, signal) }
+    catch (e) {
+      if (e && e.name === 'AbortError') throw e
+      lastErr = e; if (i < attempts - 1) await new Promise(res => setTimeout(res, delay * (i + 1)))
+    }
   }
   throw lastErr
 }
@@ -86,11 +91,11 @@ async function sbGetPageRetry(cursor, lo, hi, attempts = 3, delay = 400) {
 // quarter of the time.
 const SHARDS = [[null, '4'], ['4', '8'], ['8', 'c'], ['c', null]]
 
-async function fetchShard(lo, hi) {
+async function fetchShard(lo, hi, signal) {
   let all = []
   let cursor = null
   for (let guard = 0; guard < 2000; guard++) { // 20,00,000-row safety valve
-    const rows = await sbGetPageRetry(cursor, lo, hi)
+    const rows = await sbGetPageRetry(cursor, lo, hi, signal)
     if (!rows.length) break
     all = all.concat(rows)
     if (rows.length < PAGE) break
@@ -99,8 +104,8 @@ async function fetchShard(lo, hi) {
   return all
 }
 
-export async function fetchAppsCacheRows() {
-  const parts = await Promise.all(SHARDS.map(([lo, hi]) => fetchShard(lo, hi)))
+export async function fetchAppsCacheRows({ signal } = {}) {
+  const parts = await Promise.all(SHARDS.map(([lo, hi]) => fetchShard(lo, hi, signal)))
   const all = [].concat(...parts)
   return all.map(r => { const { row_key, ...rest } = r; return rest })
 }
@@ -134,41 +139,31 @@ export async function fetchAppsCountSince(sinceIso, untilIso) {
   const p = new URLSearchParams(params)
   if (untilIso) p.append('first_app_submitted_at', 'lte.' + untilIso)
   const r = await sbProxyFetch(TABLE, p, { prefer: 'count=exact' })
-  if (!r.ok) throw new Error(TABLE + ' count failed (' + r.status + '): ' + await r.text())
+  if (!r.ok) throw new Error(friendlyReadError(TABLE + ' count', r.status, await r.text().catch(() => '')))
   const range = r.headers.get('x-content-range') || ''
   const total = range.includes('/') ? parseInt(range.split('/')[1], 10) : NaN
   if (!Number.isFinite(total)) throw new Error(TABLE + ' count: unexpected content-range "' + range + '"')
   return total
 }
 
-// The whole table as one gzipped file, written by apps-sync.yml after each sync
-// (see handleAppsSnapshot in api/crm-leads.js). Returns { syncedAt, rows } or null
-// when there is no file or anything goes wrong; the caller then falls back to the
-// sharded read above. Rows come back as the same objects fetchAppsCacheRows gives.
-export async function fetchAppsSnapshot() {
-  try {
-    const r = await fetch('/api/crm-leads?source=apps_snapshot', { credentials: 'include' })
-    if (!r.ok) return null
-    const { url } = await r.json()
-    if (!url) return null
-    const f = await fetch(url, { cache: 'no-store' })
-    if (!f.ok) return null
-    const buf = await f.arrayBuffer()
-    const bytes = new Uint8Array(buf)
-    let text
-    if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
-      if (typeof DecompressionStream === 'undefined') return null
-      const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))
-      text = await new Response(stream).text()
-    } else {
-      text = new TextDecoder().decode(bytes) // already decoded by the browser
-    }
-    const j = JSON.parse(text)
-    if (!j || j.v !== 1 || !Array.isArray(j.cols) || !Array.isArray(j.rows) || !j.rows.length) return null
-    const cols = j.cols
-    const rows = j.rows.map(a => { const o = {}; for (let i = 0; i < cols.length; i++) o[cols[i]] = a[i]; return o })
-    return { syncedAt: j.synced_at ? new Date(j.synced_at) : null, rows }
-  } catch (_) {
-    return null
-  }
+// ---- Snapshot parts and the browser copy (2026-12-12) ----
+// apps-sync.yml writes the table as 8 gzipped part files, served through
+// /api/crm-leads?source=snapshot&kind=apps (see lib/snapshotServe.mjs).
+export const APPS_PARTS = ['0', '1', '2', '3', '4', '5', '6', '7']
+export const APPS_COLS = SELECT.split(',')
+
+// Rows from a browser copy: { v: 2, parts: [gzipped snapshot files] }. Throws if corrupt.
+export async function rowsFromCopy(copy) {
+  const files = await Promise.all(copy.parts.map(gunzipJson))
+  const out = []
+  for (const f of files) out.push(...rowsFromFile(f))
+  return out
+}
+
+// Rows read the slow way (no snapshot) packed into one gzipped snapshot-format file, so
+// the browser copy always stores small compressed bytes rather than 60,000 objects.
+export async function packRowsAsPart(rows) {
+  const file = { v: 2, version: null, cols: APPS_COLS, rows: rows.map(r => APPS_COLS.map(c => (r[c] === undefined ? null : r[c]))) }
+  const stream = new Blob([JSON.stringify(file)]).stream().pipeThrough(new CompressionStream('gzip'))
+  return await new Response(stream).arrayBuffer()
 }

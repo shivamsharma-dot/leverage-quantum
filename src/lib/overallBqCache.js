@@ -54,6 +54,9 @@
 // this -- caching, the chunking, or the fallback.
 
 import { sbProxyFetch } from './sbProxy'
+import { fetchSnapshot, monthKeysBetween, rowsFromFile } from './snapshotRows'
+import { friendlyReadError } from './httpErrors'
+
 const API = '/api/crm-leads?source=bigquery'
 
 // The toggle is a per-device preference, like every other lq_* setting (theme, SR
@@ -93,7 +96,7 @@ async function apiGet(mode, params, signal) {
   const qs = new URLSearchParams(Object.assign({ mode }, params || {}))
   const r = await fetch(API + '&' + qs.toString(), signal ? { signal } : undefined)
   const j = await r.json().catch(() => null)
-  if (!r.ok) throw new Error((j && j.error) || ('overall_bq ' + mode + ' failed (' + r.status + ')'))
+  if (!r.ok) throw new Error(r.status === 429 || r.status >= 500 ? friendlyReadError('overall_bq ' + mode, r.status, '') : ((j && j.error) || ('overall_bq ' + mode + ' failed (' + r.status + ')')))
   return j || {}
 }
 
@@ -146,7 +149,7 @@ async function fetchTailDirect({ table, columns, since, until, sources, cursor, 
       }
     } else if (cur != null) p.set('row_key', 'gt.' + cur)
     const r = await sbProxyFetch(table, p, { signal })
-    if (!r.ok) throw new Error(table + ' fallback read failed (' + r.status + ')')
+    if (!r.ok) throw new Error(friendlyReadError(table + ' fallback', r.status, await r.text().catch(() => '')))
     const page = await r.json()
     if (!Array.isArray(page)) throw new Error(table + ' returned a non-array response')
     if (!page.length) break
@@ -201,60 +204,20 @@ export async function fetchOverallBqRows({ since, until, sources, signal }) {
 }
 
 // 2026-12-12: the month files .github/workflows/overall-bq-sync.yml writes after each
-// sync (one gzipped file per calendar month, all-zero rows left out). The server
-// (overall_bq_snapshot) only hands out links when the files match the table as it is
-// right now, so this returns exactly what the live read would. Returns null on any
-// problem, and the caller reads the table live. Ranges over 12 months skip it.
-function monthKeysBetween(since, until) {
-  const out = []
-  let y = +since.slice(0, 4), m = +since.slice(5, 7)
-  const ey = +until.slice(0, 4), em = +until.slice(5, 7)
-  while (y < ey || (y === ey && m <= em)) {
-    out.push(y + '-' + String(m).padStart(2, '0'))
-    if (++m === 13) { y++; m = 1 }
-  }
-  return out
-}
-async function gunzipJson(res) {
-  const buf = await res.arrayBuffer()
-  const b = new Uint8Array(buf)
-  if (b[0] === 0x1f && b[1] === 0x8b) {
-    if (typeof DecompressionStream === 'undefined') throw new Error('no gzip support')
-    return JSON.parse(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text())
-  }
-  return JSON.parse(new TextDecoder().decode(b))
-}
+// sync, served through /api/crm-leads?source=snapshot only while each month's change
+// stamp still matches the table (see lib/snapshotServe.mjs), so this returns exactly
+// what the live read would. Returns null on any problem and the caller reads the table
+// live. Ranges over 12 months skip it.
 async function fetchFromMonthSnapshots({ since, until, sources, signal }) {
+  const months = monthKeysBetween(since, until)
+  if (!months.length || months.length > 12) return null
+  const snap = await fetchSnapshot('overall', months, { signal })
+  if (!snap) return null
   try {
-    const months = monthKeysBetween(since, until)
-    if (!months.length || months.length > 12) return null
-    const j = await apiGet('overall_bq_snapshot', { months: months.join(',') }, signal)
-    if (!j || !j.fresh || !j.urls) return null
-    const list = (sources || []).filter(x => x && x !== 'All')
-    const want = list.length ? new Set(list) : null
-    const files = await Promise.all(months.map(async mk => {
-      const r = await fetch(j.urls[mk], { cache: 'no-store', signal })
-      if (!r.ok) throw new Error('snapshot ' + mk + ' ' + r.status)
-      return gunzipJson(r)
-    }))
     const out = []
-    for (const f of files) {
-      if (!f || f.v !== 1 || !Array.isArray(f.cols) || !Array.isArray(f.rows)) return null
-      const iso = f.cols.indexOf('lead_date_iso')
-      const src = f.cols.indexOf('Source')
-      if (iso < 0) return null
-      for (const a of f.rows) {
-        const d = a[iso]
-        if (!d || d < since || d > until) continue
-        if (want && !want.has(a[src])) continue
-        const o = {}
-        for (let i = 0; i < f.cols.length; i++) if (i !== iso) o[f.cols[i]] = a[i]
-        out.push(o)
-      }
-    }
+    for (const f of snap.files) out.push(...rowsFromFile(f.file, { since, until, sources }))
     return out
-  } catch (e) {
-    if (e && e.name === 'AbortError') throw e
+  } catch (_) {
     return null
   }
 }
@@ -295,7 +258,7 @@ export async function fetchOverallBqCampaignRows({ since, until, patterns, signa
       for (let attempt = 0; attempt < 3 && page == null; attempt++) {
         const r = await sbProxyFetch('overall_bq_daily', p, { signal })
         if (r.ok) { page = await r.json(); break }
-        if (attempt === 2) throw new Error('overall_bq_daily campaign read failed (' + r.status + ')')
+        if (attempt === 2) throw new Error(friendlyReadError('overall_bq_daily campaign', r.status, await r.text().catch(() => '')))
         await new Promise(res => setTimeout(res, 300 * (attempt + 1)))
       }
       if (!Array.isArray(page)) throw new Error('overall_bq_daily returned a non-array response')

@@ -1,6 +1,7 @@
 import { useState, useEffect, createContext, useContext } from 'react'
 import { applyRemoteDesignStyle } from '../lib/designSettings'
 import { idbClearAll } from '../lib/idbCache'
+import { checkMeWithRetry } from '../lib/authStatus'
 
 const AuthContext = createContext(null)
 const ALLOWED_DOMAIN = 'leverageedu.com'
@@ -66,6 +67,9 @@ export function AuthProvider({ children }) {
     try { return JSON.parse(localStorage.getItem('lq_hidden_pages') || '[]') } catch { return [] }
   })
   const [prefsReady, setPrefsReady] = useState(false)
+  // True when the first "who am I" check got no usable answer (server busy, offline):
+  // the app then shows a "Can't reach Quantum" screen with Try again, not the sign-in page.
+  const [authUnavailable, setAuthUnavailable] = useState(false)
 
   // Cross-tab logout sync: logging out in one tab clears localStorage, which fires a
   // 'storage' event in every OTHER open tab of this origin (never in the tab that did it).
@@ -122,10 +126,18 @@ export function AuthProvider({ children }) {
       })
   }
 
-  // On load, ask the server who we are (reads the secure cookie).
+  // On load, ask the server who we are (reads the secure cookie). Up to 3 tries over
+  // about 3 s; only a 401 means signed out.
+  const initialCheck = async () => {
+    const r = await checkMeWithRetry((...a) => fetch(...a))
+    setUser(r.user)
+    setAuthUnavailable(r.state === 'unavailable')
+    return r
+  }
   useEffect(() => {
-    refreshUser().finally(() => setLoading(false))
+    initialCheck().finally(() => setLoading(false))
   }, [])
+  const retryAuth = () => initialCheck()
 
   // Belt-and-suspenders for a tab left open and backgrounded for a while (the
   // route-change trigger in App.jsx's ProtectedRoute covers the common case --
@@ -300,6 +312,8 @@ export function AuthProvider({ children }) {
     // request must never freeze the overlay). Race it against a max wait. One retry
     // on failure -- a transient network blip during this window would otherwise leave
     // the session cookie uncleared server-side while the UI still shows "signed out".
+    // Start emptying the IndexedDB page cache now so it finishes during the animation.
+    const clearing = idbClearAll()
     const callLogout = () => fetch('/api/auth?action=logout', { method: 'POST', credentials: 'include' })
     const logoutReq = callLogout().catch(() => callLogout()).catch(() => {})
     // Let the sign-out choreography play out (~1.15s: logo flip, bars, sheen, text, line --
@@ -332,8 +346,8 @@ export function AuthProvider({ children }) {
       // continuing to run with stale cached state until they happen to hit a 401.
       localStorage.setItem('lq_logout_signal', String(Date.now()))
     } catch {}
-    // Page data cached in IndexedDB (Overall, Apps) goes too.
-    await idbClearAll()
+    // Page data cached in IndexedDB (Overall, Apps) goes too; started above, normally done by now.
+    await clearing
 
     overlay.style.animation = 'lqOut .25s ease forwards';
     await new Promise(r => setTimeout(r, 230));
@@ -341,7 +355,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, hiddenPages, prefsReady, loginWithGoogle, requestMagicLink, verifyMagicLink, logout, refreshUser, ALLOWED_DOMAIN }}>
+    <AuthContext.Provider value={{ user, loading, authUnavailable, retryAuth, hiddenPages, prefsReady, loginWithGoogle, requestMagicLink, verifyMagicLink, logout, refreshUser, ALLOWED_DOMAIN }}>
       {children}
     </AuthContext.Provider>
   )
