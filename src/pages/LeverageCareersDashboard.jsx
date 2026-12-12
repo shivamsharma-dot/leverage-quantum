@@ -927,8 +927,8 @@ export default function LeverageCareersDashboard() {
     const groupB = new Map(groupRows(fb, 'campaign').map(r => [r.label, r]))
     const names = new Set([...groupA.keys(), ...groupB.keys()])
     const rows = Array.from(names).map(name => {
-      const ra = groupA.get(name) || { spend: 0, leads: 0, interested: 0, won: 0, cpl: null, cpl: null, cpi: null, cps: null }
-      const rb = groupB.get(name) || { spend: 0, leads: 0, interested: 0, won: 0, cpl: null, cpl: null, cpi: null, cps: null }
+      const ra = groupA.get(name) || { spend: 0, leads: 0, interested: 0, won: 0, cpl: null, cpi: null, cps: null }
+      const rb = groupB.get(name) || { spend: 0, leads: 0, interested: 0, won: 0, cpl: null, cpi: null, cps: null }
       return { name, a: ra, b: rb, dWon: ra.won - rb.won, dCrmLeads: ra.leads - rb.leads }
     }).sort((x, y) => Math.abs(y.dWon) - Math.abs(x.dWon) || Math.abs(y.dCrmLeads) - Math.abs(x.dCrmLeads))
     const wonDelta = deltaPct(a.won, b.won)

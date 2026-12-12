@@ -136,6 +136,7 @@ export default async function handler(req, res) {
   if (action === 'me') {
     const user = getSessionUser(req)
     if (!user) return res.status(401).json({ user: null })
+    if (await limited(res, 'me:' + user.email, 600, 300)) return
     // The session cookie's `role` is a snapshot from login time (or the last
     // /me call), so a Settings > User Access change made mid-session would
     // otherwise never take effect until the cookie expires (up to 8h) or the
@@ -173,6 +174,7 @@ export default async function handler(req, res) {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
     const user = getSessionUser(req)
     if (!user) return res.status(401).json({ error: 'Not signed in' })
+    if (await limited(res, 'activity:' + user.email, 600, 600)) return
     const b = req.body || {}
     const act = String(b.action || '')
     if (!/^[a-z_]{1,40}$/.test(act)) return res.status(400).json({ error: 'Bad action' })
@@ -195,6 +197,7 @@ export default async function handler(req, res) {
     if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
     const user = getSessionUser(req)
     if (!user) return res.status(401).json({ error: 'Not signed in' })
+    if (await limited(res, 'presence:' + user.email, 600, 120)) return
     await supabaseAdmin('presence', {
       method: 'POST',
       headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
@@ -211,7 +214,7 @@ export default async function handler(req, res) {
   }
 
   if (action === 'google') {
-    if (await limited(res, 'google:' + clientIp(req), 600, 30)) return
+    if (await limited(res, 'google:' + clientIp(req), 600, 300)) return
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST')
       return res.status(405).json({ error: 'Method not allowed' })

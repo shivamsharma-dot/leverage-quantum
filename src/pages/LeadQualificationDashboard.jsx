@@ -1326,7 +1326,7 @@ export default function LeadQualificationDashboard({ forcedView, embedded, initi
               Lead Qualification
               {' - '}
               {activeFilter === 'custom' && customFrom
-                ? <span style={{fontSize:13,fontWeight:600,color:C.blue}}>{customFrom} -> {customTo}</span>
+                ? <span style={{fontSize:13,fontWeight:600,color:C.blue}}>{customFrom} → {customTo}</span>
                 : activeFilter === 'preset' && dateWindow
                   ? <span style={{fontSize:13,fontWeight:600,color:C.blue}}>{dateWindow.label}</span>
                   : <span>{selMonth || '-'}</span>
@@ -2040,10 +2040,10 @@ export default function LeadQualificationDashboard({ forcedView, embedded, initi
                         <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Futwork AI Qualified (AC)</th>
                         {showSbM && <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Superbot Queued</th>}
                         {showSbM && <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Superbot Qualified</th>}
-                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Queued -> QL %</th>
-                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Futwork Q -> QL %</th>
-                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Futwork AI Q -> QL %</th>
-                        {showSbM && <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Superbot Q -> QL %</th>}
+                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Queued → QL %</th>
+                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Futwork Q → QL %</th>
+                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Futwork AI Q → QL %</th>
+                        {showSbM && <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap', position: 'sticky', top: 0, background: 'var(--card)', zIndex: 2 }}>Superbot Q → QL %</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -2096,10 +2096,10 @@ export default function LeadQualificationDashboard({ forcedView, embedded, initi
                           <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Futwork AI Qualified (AC)</th>
                           {showSbM && <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Superbot Queued</th>}
                           {showSbM && <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Superbot Qualified</th>}
-                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Queued -> QL %</th>
-                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Futwork Q -> QL %</th>
-                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Futwork AI Q -> QL %</th>
-                        {showSbM && <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Superbot Q -> QL %</th>}
+                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Queued → QL %</th>
+                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Futwork Q → QL %</th>
+                        <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Futwork AI Q → QL %</th>
+                        {showSbM && <th style={{ padding: '10px 12px', textAlign: 'center', whiteSpace: 'nowrap' }}>Superbot Q → QL %</th>}
                         </tr>
                       </thead>
                       <tbody>

@@ -1,5 +1,6 @@
 import { useState, useEffect, createContext, useContext } from 'react'
 import { applyRemoteDesignStyle } from '../lib/designSettings'
+import { idbClearAll } from '../lib/idbCache'
 
 const AuthContext = createContext(null)
 const ALLOWED_DOMAIN = 'leverageedu.com'
@@ -106,7 +107,9 @@ export function AuthProvider({ children }) {
     const attempt = () => fetch('/api/auth?action=me', { credentials: 'include' })
     return attempt()
       .catch(() => attempt()) // one retry -- most blips clear within a few hundred ms
-      .then(r => (r.ok ? r.json() : { user: null }))
+      // Only a 401 means "signed out". A 429 or 5xx is the server being busy, not the
+      // session ending, so it goes to the catch below and leaves `user` as it was.
+      .then(r => (r.ok ? r.json() : r.status === 401 ? { user: null } : Promise.reject(new Error('me ' + r.status))))
       .then(d => { const u = d.user || null; setUser(u); return u })
       .catch(() => {
         // Both attempts failed at the network level. Leave `user` exactly as it
@@ -329,6 +332,8 @@ export function AuthProvider({ children }) {
       // continuing to run with stale cached state until they happen to hit a 401.
       localStorage.setItem('lq_logout_signal', String(Date.now()))
     } catch {}
+    // Page data cached in IndexedDB (Overall, Apps) goes too.
+    await idbClearAll()
 
     overlay.style.animation = 'lqOut .25s ease forwards';
     await new Promise(r => setTimeout(r, 230));

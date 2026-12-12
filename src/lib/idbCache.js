@@ -88,3 +88,19 @@ export async function idbDelete(key) {
     })
   } catch (_) { /* best effort only */ }
 }
+
+// Empties the whole cache. Called on sign-out, because the cached rows are
+// real business data and "signed out" must mean it is gone from this device.
+export async function idbClearAll() {
+  try {
+    await withTimeout((async () => {
+      const db = await openDb()
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite')
+        tx.objectStore(STORE_NAME).clear()
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error)
+      })
+    })(), undefined)
+  } catch (_) { /* best effort only */ }
+}

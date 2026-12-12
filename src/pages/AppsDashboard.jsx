@@ -9,6 +9,7 @@ import { InlineLoader } from '../components/SkeletonLoader'
 import { C, FONT, fmtN, pct, Card, PremKPI, KPI_ICONS, BarGrad, barFill, BAR_RADIUS, GRID_STROKE, RankedBars } from '../ui/dashboardKit'
 import { fetchAppsCacheRows, fetchAppsCacheSyncedAt } from '../lib/appsCache'
 import { getSession, setSession } from '../lib/sessionLoad'
+import { idbGet, idbSet } from '../lib/idbCache'
 
 // ---------------------------------------------------------------------------
 // Apps -- one row per application (not a date-bucketed aggregate like
@@ -268,14 +269,36 @@ export default function AppsDashboard({ embedded, initialFrom, initialTo } = {})
   // navigating back from another dashboard) reuses whatever this session already
   // fetched (see sessionLoad.js) instead of re-downloading and re-parsing the whole
   // ~7,000-row apps_feed cache every single time.
-  const load = (force) => {
+  // A copy of the last full read is kept in this browser (IndexedDB). The table only
+  // changes once a day, so a later visit paints that copy at once and asks only for
+  // the sync time: if it is unchanged, nothing else is downloaded.
+  const IDB_KEY = 'apps_feed_rows_v1'
+  const fetchFull = () => Promise.all([fetchAppsCacheRows(), fetchAppsCacheSyncedAt()])
+    .then(([r, s]) => {
+      setRows(r); setSyncedAt(s); setError('')
+      setSession('apps_feed_v1', { rows: r, syncedAt: s })
+      if (r.length) idbSet(IDB_KEY, { rows: r, syncedAt: s ? s.toISOString() : null })
+    })
+  const load = async (force) => {
     if (!force) {
       const cached = getSession('apps_feed_v1')
       if (cached) { setRows(cached.data.rows); setSyncedAt(cached.data.syncedAt); setLoading(false); setError(''); return }
+      const snap = await idbGet(IDB_KEY)
+      if (snap && Array.isArray(snap.rows) && snap.rows.length) {
+        const snapSynced = snap.syncedAt ? new Date(snap.syncedAt) : null
+        setRows(snap.rows); setSyncedAt(snapSynced); setLoading(false); setError('')
+        const live = await fetchAppsCacheSyncedAt()
+        if (live && snapSynced && live.getTime() === snapSynced.getTime()) {
+          setSession('apps_feed_v1', { rows: snap.rows, syncedAt: snapSynced })
+          return
+        }
+        // A newer sync exists (or the check failed): refresh quietly behind the copy.
+        fetchFull().catch(() => {})
+        return
+      }
     }
     setLoading(true); setError('')
-    Promise.all([fetchAppsCacheRows(), fetchAppsCacheSyncedAt()])
-      .then(([r, s]) => { setRows(r); setSyncedAt(s); setSession('apps_feed_v1', { rows: r, syncedAt: s }) })
+    fetchFull()
       .catch(e => setError(String(e.message || e)))
       .finally(() => setLoading(false))
   }

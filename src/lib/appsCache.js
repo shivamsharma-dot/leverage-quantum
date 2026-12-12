@@ -52,9 +52,15 @@ async function sbGet(params, extraHeaders) {
 // (sbProxy), which adds a fixed cost per request; the server caps at 5,000.
 const PAGE = 4000
 
-async function sbGetPage(cursor) {
+// One shard of the table: row_key in [lo, hi) and after the cursor. row_key is an
+// md5 (hex), so splitting on its first character gives evenly sized shards.
+async function sbGetPage(cursor, lo, hi) {
   const p = new URLSearchParams({ select: SELECT + ',row_key', order: 'row_key.asc', limit: String(PAGE) })
-  if (cursor != null) p.set('row_key', 'gt.' + cursor)
+  const conds = []
+  if (cursor != null) conds.push('row_key.gt.' + cursor)
+  else if (lo) conds.push('row_key.gte.' + lo)
+  if (hi) conds.push('row_key.lt.' + hi)
+  if (conds.length) p.set('and', '(' + conds.join(',') + ')')
   const r = await sbProxyFetch(TABLE, p)
   if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + '): ' + await r.text())
   const rows = await r.json()
@@ -62,10 +68,10 @@ async function sbGetPage(cursor) {
   return rows
 }
 
-async function sbGetPageRetry(cursor, attempts = 3, delay = 400) {
+async function sbGetPageRetry(cursor, lo, hi, attempts = 3, delay = 400) {
   let lastErr
   for (let i = 0; i < attempts; i++) {
-    try { return await sbGetPage(cursor) }
+    try { return await sbGetPage(cursor, lo, hi) }
     catch (e) { lastErr = e; if (i < attempts - 1) await new Promise(res => setTimeout(res, delay * (i + 1))) }
   }
   throw lastErr
@@ -75,16 +81,27 @@ async function sbGetPageRetry(cursor, attempts = 3, delay = 400) {
 // full snapshot refreshed once a day. Returns rows shaped exactly like the
 // real BigQuery query's own output (camelCase-free, same keys as the SQL's
 // column aliases lower-cased) so AppsDashboard.jsx reads them directly.
-export async function fetchAppsCacheRows() {
+// The table is read as 4 shards side by side (row_key starting 0-3, 4-7, 8-b,
+// c-f) instead of one long chain of pages, so a first visit takes about a
+// quarter of the time.
+const SHARDS = [[null, '4'], ['4', '8'], ['8', 'c'], ['c', null]]
+
+async function fetchShard(lo, hi) {
   let all = []
   let cursor = null
   for (let guard = 0; guard < 2000; guard++) { // 20,00,000-row safety valve
-    const rows = await sbGetPageRetry(cursor)
+    const rows = await sbGetPageRetry(cursor, lo, hi)
     if (!rows.length) break
     all = all.concat(rows)
     if (rows.length < PAGE) break
     cursor = rows[rows.length - 1].row_key
   }
+  return all
+}
+
+export async function fetchAppsCacheRows() {
+  const parts = await Promise.all(SHARDS.map(([lo, hi]) => fetchShard(lo, hi)))
+  const all = [].concat(...parts)
   return all.map(r => { const { row_key, ...rest } = r; return rest })
 }
 
