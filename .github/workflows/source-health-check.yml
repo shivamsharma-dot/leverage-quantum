@@ -15,7 +15,7 @@ jobs:
       - name: Check all sheet sources and record health
         env:
           SB_URL: https://tsyekthwthxszmsgqfej.supabase.co
-          SB_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SB_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_ANON_KEY }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 << 'PYEOF'

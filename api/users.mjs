@@ -110,6 +110,24 @@ export default async function handler(req, res) {
     else if (kind === 'ask_ai_usage') {
       const since = new Date(Date.now() - n(req.query.days, 30, 365) * 86400000).toISOString()
       path = 'ask_ai_usage?select=*&created_at=gte.' + encodeURIComponent(since) + '&order=created_at.asc'
+    } else if (kind === 'activity_log') {
+      // One day window (ISO instants from the page), paged server-side because
+      // PostgREST caps a response at 1000 rows. 20 pages is a runaway backstop.
+      const iso = v => { const d = new Date(String(v || '')); return isNaN(d) ? null : d.toISOString() }
+      const since = iso(req.query.since), until = iso(req.query.until)
+      if (!since || !until) return res.status(400).json({ error: 'since and until are required' })
+      const rows = []
+      for (let page = 0; page < 20; page++) {
+        const r = await supabaseAdmin(
+          'activity_log?select=*&created_at=gte.' + encodeURIComponent(since) + '&created_at=lt.' + encodeURIComponent(until) + '&order=created_at.desc',
+          { headers: { Range: (page * 1000) + '-' + (page * 1000 + 999) } },
+        )
+        if (!r.ok) { if (!rows.length) return res.status(502).json({ error: 'Log read failed (' + r.status + ')' }); break }
+        const batch = await r.json()
+        rows.push(...batch)
+        if (batch.length < 1000) break
+      }
+      return res.status(200).json({ rows })
     } else if (kind === 'bigquery_jobs') path = 'bigquery_jobs?select=*&order=created_at.desc&limit=' + n(req.query.limit, 2000, 5000)
     else return res.status(400).json({ error: 'Unknown log' })
     const r = await supabaseAdmin(path)

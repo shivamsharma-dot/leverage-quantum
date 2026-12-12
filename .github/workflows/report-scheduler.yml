@@ -20,7 +20,7 @@ jobs:
       - name: Check schedule and trigger any reports due this window
         env:
           SB_URL: https://tsyekthwthxszmsgqfej.supabase.co
-          SB_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SB_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || secrets.SUPABASE_ANON_KEY }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |

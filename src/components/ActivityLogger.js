@@ -6,16 +6,6 @@
  *   action ∈ 'view' | 'click' | 'tab' | 'login' | 'logout' | 'search' | 'export' | 'leave'
  *   detail = human-readable context (label clicked, tab name, time spent, etc.)
  */
-const SUPABASE_URL = 'https://tsyekthwthxszmsgqfej.supabase.co'
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRzeWVrdGh3dGh4c3ptc2dxZmVqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NjkzMDIsImV4cCI6MjA5NTM0NTMwMn0.bdM9h5c3PDu9hgggjBdbA-eb7kfF-79c6txOnCUxRhY'
-
-const SBH = {
-  'apikey': SUPABASE_KEY,
-  'Authorization': `Bearer ${SUPABASE_KEY}`,
-  'Content-Type': 'application/json',
-  'Prefer': 'return=minimal',
-}
-
 /* ── core write ─────────────────────────────────────────────── */
 // Confirmed live 2026-08-29: this POST intermittently comes back 503 under real
 // page-load conditions (reproducible via the app itself), while an identical,
@@ -32,14 +22,10 @@ const SBH = {
 // least visible in DevTools/any future monitoring instead of invisible always.
 export async function logActivity(email, action, page, detail = '') {
   if (!email) return
-  const payload = JSON.stringify({
-    email,
-    action,
-    page,
-    detail: String(detail).slice(0, 240),
-    created_at: new Date().toISOString(),
-  })
-  const attempt = () => fetch(`${SUPABASE_URL}/rest/v1/activity_log`, { method: 'POST', headers: SBH, body: payload })
+  // Written through /api/auth?action=activity; the server takes the email from
+  // the session cookie (the email argument only gates "is someone signed in").
+  const payload = JSON.stringify({ action, page, detail: String(detail).slice(0, 240) })
+  const attempt = () => fetch('/api/auth?action=activity', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: payload, keepalive: true })
   try {
     let r = await attempt()
     if (!r.ok) r = await attempt()
@@ -66,24 +52,17 @@ function istMidnightIso(dayOffset = 0) {
 // leverageCareersCache.js already use for exactly this reason) rather than silently
 // truncated. Capped at 20 pages (20,000 rows) as a runaway-query backstop only --
 // real daily volume is nowhere near that.
+// The whole IST calendar day, read through the admin-only /api/users?logs=activity_log
+// (the server pages past PostgREST's 1000-row cap).
 export async function getActivityLogForDay(dayOffset = 0) {
   const since = istMidnightIso(dayOffset)
   const until = istMidnightIso(dayOffset + 1)
-  const rows = []
-  for (let page = 0; page < 20; page++) {
-    const from = page * 1000, to = from + 999
-    try {
-      const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/activity_log?select=*&created_at=gte.${since}&created_at=lt.${until}&order=created_at.desc`,
-        { headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}`, Range: `${from}-${to}` } }
-      )
-      if (!res.ok) break
-      const batch = await res.json()
-      rows.push(...batch)
-      if (batch.length < 1000) break
-    } catch { break }
-  }
-  return rows
+  try {
+    const res = await fetch(`/api/users?logs=activity_log&since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}`, { credentials: 'include' })
+    if (!res.ok) return []
+    const j = await res.json()
+    return Array.isArray(j.rows) ? j.rows : []
+  } catch { return [] }
 }
 
 /* ── human-readable label for the current route ─────────────── */

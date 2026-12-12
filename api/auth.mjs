@@ -164,6 +164,29 @@ export default async function handler(req, res) {
     })
   }
 
+  // Activity log write for the signed-in user. The browser used to POST to the
+  // activity_log table with the public anon key (anyone could write or read it);
+  // the table is now service-key only and the email always comes from the
+  // session, so a row can't be written under someone else's name.
+  if (action === 'activity') {
+    if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+    const user = getSessionUser(req)
+    if (!user) return res.status(401).json({ error: 'Not signed in' })
+    const b = req.body || {}
+    const act = String(b.action || '')
+    if (!/^[a-z_]{1,40}$/.test(act)) return res.status(400).json({ error: 'Bad action' })
+    const row = {
+      email: user.email,
+      action: act,
+      page: String(b.page || '').slice(0, 200),
+      detail: String(b.detail || '').slice(0, 240),
+      created_at: new Date().toISOString(),
+    }
+    const r = await supabaseAdmin('activity_log', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(row) })
+    if (!r.ok) return res.status(502).json({ error: 'Write failed (' + r.status + ')' })
+    return res.status(204).end()
+  }
+
   if (action === 'logout') {
     res.setHeader('Set-Cookie', clearCookie())
     return res.status(200).json({ success: true })
