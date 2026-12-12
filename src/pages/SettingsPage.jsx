@@ -110,59 +110,23 @@ const KPI_STYLE_NAMES = [
   'Oversized number', 'Goal-progress bar', 'Executive dark', 'Inline trend pill', 'Compact dense',
 ]
 
-const RL_SB_URL = 'https://tsyekthwthxszmsgqfej.supabase.co'
-const RL_SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRzeWVrdGh3dGh4c3ptc2dxZmVqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NjkzMDIsImV4cCI6MjA5NTM0NTMwMn0.bdM9h5c3PDu9hgggjBdbA-eb7kfF-79c6txOnCUxRhY'
-async function getReportLogs(limit = 200) {
+// Report sends, Ask AI tool calls / usage and BigQuery jobs are written
+// server-side with the service key and read here through the admin-only
+// /api/users?logs=... read (the tables are no longer readable with the public
+// anon key). Any failure returns [] like before.
+async function getAdminLog(kind, params = '') {
   try {
-    const res = await fetch(
-      `${RL_SB_URL}/rest/v1/report_logs?select=*&order=sent_at.desc&limit=${limit}`,
-      { headers: { apikey: RL_SB_KEY, Authorization: `Bearer ${RL_SB_KEY}` } }
-    )
+    const res = await fetch(`/api/users?logs=${kind}${params}`, { credentials: 'include' })
     if (!res.ok) return []
-    return await res.json()
+    const j = await res.json()
+    return Array.isArray(j.rows) ? j.rows : []
   } catch { return [] }
 }
-
-// Ask AI tool-call audit log + token/cost usage -- written server-side (service-role key) by
-// api/ask-ai.js, read here via the anon key, same pattern as report_logs/source_health above.
-async function getAskAiToolCalls(limit = 200) {
-  try {
-    const res = await fetch(
-      `${RL_SB_URL}/rest/v1/ask_ai_tool_calls?select=*&order=created_at.desc&limit=${limit}`,
-      { headers: { apikey: RL_SB_KEY, Authorization: `Bearer ${RL_SB_KEY}` } }
-    )
-    if (!res.ok) return []
-    return await res.json()
-  } catch { return [] }
-}
-
-async function getAskAiUsage(days = 30) {
-  try {
-    const since = new Date(Date.now() - days * 86400000).toISOString()
-    const res = await fetch(
-      `${RL_SB_URL}/rest/v1/ask_ai_usage?select=*&created_at=gte.${encodeURIComponent(since)}&order=created_at.asc`,
-      { headers: { apikey: RL_SB_KEY, Authorization: `Bearer ${RL_SB_KEY}` } }
-    )
-    if (!res.ok) return []
-    return await res.json()
-  } catch { return [] }
-}
-
-// Every real BigQuery job Quantum has triggered -- written server-side (service-role
-// key) by lib/bigquery.mjs's bigQuerySelect() and, for the separate cron path, by
-// .github/workflows/overall-bq-sync.yml itself. Read here via the anon key, same
-// pattern as ask_ai_usage above. limit=2000 (not 200) since a job row is cheap and
-// "whole history" is the explicit point of this table.
-async function getBigQueryJobs(limit = 2000) {
-  try {
-    const res = await fetch(
-      `${RL_SB_URL}/rest/v1/bigquery_jobs?select=*&order=created_at.desc&limit=${limit}`,
-      { headers: { apikey: RL_SB_KEY, Authorization: `Bearer ${RL_SB_KEY}` } }
-    )
-    if (!res.ok) return []
-    return await res.json()
-  } catch { return [] }
-}
+const getReportLogs = (limit = 200) => getAdminLog('report_logs', `&limit=${limit}`)
+const getAskAiToolCalls = (limit = 200) => getAdminLog('ask_ai_tool_calls', `&limit=${limit}`)
+const getAskAiUsage = (days = 30) => getAdminLog('ask_ai_usage', `&days=${days}`)
+// limit=2000 since "whole history" is the point of the BigQuery jobs table.
+const getBigQueryJobs = (limit = 2000) => getAdminLog('bigquery_jobs', `&limit=${limit}`)
 
 // GitHub's public commit API -- no token needed since this repo is public (60 req/hr per IP
 // is plenty for an occasional Settings-tab load). Doubles as a "what's new" changelog and,

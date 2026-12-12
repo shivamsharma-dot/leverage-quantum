@@ -96,6 +96,27 @@ export default async function handler(req, res) {
   if (!me) return res.status(401).json({ error: 'Not signed in' })
   if (me.role !== 'admin') return res.status(403).json({ error: 'Admins only' })
 
+  // Admin-only log reads for Settings (report sends, Ask AI tool calls and
+  // usage, BigQuery jobs). These tables used to be read in the browser with the
+  // public anon key, which let anyone read them; they are now locked to the
+  // service key and read here instead. Fixed table list and query shapes, so
+  // nothing from the request reaches the table name or filter.
+  if (req.method === 'GET' && req.query.logs) {
+    const n = (v, d, max) => { const x = parseInt(v, 10); return Number.isFinite(x) && x > 0 ? Math.min(x, max) : d }
+    const kind = String(req.query.logs)
+    let path
+    if (kind === 'report_logs') path = 'report_logs?select=*&order=sent_at.desc&limit=' + n(req.query.limit, 200, 2000)
+    else if (kind === 'ask_ai_tool_calls') path = 'ask_ai_tool_calls?select=*&order=created_at.desc&limit=' + n(req.query.limit, 200, 2000)
+    else if (kind === 'ask_ai_usage') {
+      const since = new Date(Date.now() - n(req.query.days, 30, 365) * 86400000).toISOString()
+      path = 'ask_ai_usage?select=*&created_at=gte.' + encodeURIComponent(since) + '&order=created_at.asc'
+    } else if (kind === 'bigquery_jobs') path = 'bigquery_jobs?select=*&order=created_at.desc&limit=' + n(req.query.limit, 2000, 5000)
+    else return res.status(400).json({ error: 'Unknown log' })
+    const r = await supabaseAdmin(path)
+    if (!r.ok) return res.status(502).json({ error: 'Log read failed (' + r.status + ')' })
+    return res.status(200).json({ rows: await r.json() })
+  }
+
   if (req.method === 'GET') {
     const r = await supabaseAdmin(
       'allowed_users?select=email,role,added_by,created_at,job_title,department,receive_reports,report_types&order=created_at.asc',
