@@ -6936,6 +6936,64 @@ async function handleMetaAdCreatives(req, res, me) {
   }
 }
 
+// Read-only proxy for the dashboard cache tables (2026-12-12). The browser used
+// to read these straight from Supabase with the public anon key, so anyone
+// could read (and write) them; they are now service-key only and read here.
+// The client still builds the same PostgREST query string (sent whole in `q`)
+// so paging, filters and ordering are unchanged. Only GET, only these tables,
+// no embedded selects, at most 5,000 rows a request, and only for a signed-in
+// user who can open at least one page that uses that table.
+const SB_CACHE_TABLES = {
+  apps_feed: ['apps', 'overall', 'overall_bigquery'],
+  leverage_careers_v2_daily: ['leverage_careers'],
+  monthly_qls_daily: ['lq_ops', 'lq_ops_monthly', 'overall', 'overall_bigquery', 'home'],
+  overall_bq_daily: ['overall', 'overall_bigquery', 'marketing_review', 'leverage_careers'],
+  overall_bq_daily_agg: ['overall', 'overall_bigquery', 'marketing_review', 'leverage_careers'],
+  overall_funnel_daily: ['marketing_performance', 'overall', 'overall_bigquery'],
+}
+const SB_CACHE_MAX = 5000
+async function handleSbCache(req, res, me, canAccessDashboard) {
+  res.setHeader('Cache-Control', 'private, no-store')
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' })
+  const table = String((req.query && req.query.t) || '')
+  const pages = SB_CACHE_TABLES[table]
+  if (!pages) return res.status(400).json({ error: 'Unknown table' })
+  if (!pages.some(id => canAccessDashboard(me.role, id))) return res.status(403).json({ error: 'Forbidden' })
+  let q = String((req.query && req.query.q) || '')
+  const parsed = new URLSearchParams(q)
+  const sel = parsed.get('select')
+  if (sel && /[()]/.test(sel)) return res.status(400).json({ error: 'Embedded selects are not allowed' })
+  const headers = {}
+  const range = req.headers['x-sb-range']
+  if (range) {
+    const m = /^(\d+)-(\d+)$/.exec(String(range))
+    if (!m || +m[2] < +m[1] || +m[2] - +m[1] + 1 > SB_CACHE_MAX) return res.status(400).json({ error: 'Bad range' })
+    headers.Range = String(range)
+  }
+  const lim = parsed.get('limit')
+  if (lim != null) {
+    const n = parseInt(lim, 10)
+    if (!(n >= 0)) return res.status(400).json({ error: 'Bad limit' })
+    if (n > SB_CACHE_MAX) { parsed.set('limit', String(SB_CACHE_MAX)); q = parsed.toString() }
+  } else if (!range) {
+    q = q + (q ? '&' : '') + 'limit=' + SB_CACHE_MAX
+  }
+  const prefer = req.headers['x-sb-prefer']
+  if (prefer) {
+    if (!/^count=(exact|planned|estimated)$/.test(String(prefer))) return res.status(400).json({ error: 'Bad prefer' })
+    headers.Prefer = String(prefer)
+  }
+  const { supabaseAdmin } = await import('../lib/auth.mjs')
+  const r = await supabaseAdmin(table + '?' + q, { headers })
+  const body = await r.text()
+  const cr = r.headers.get('content-range')
+  if (cr) res.setHeader('X-Content-Range', cr)
+  res.setHeader('Content-Type', 'application/json')
+  // PostgREST answers a Range read with 206; pass it on as 200 so no cache or
+  // proxy in between treats the body as a partial file.
+  return res.status(r.status === 206 ? 200 : r.status).send(body)
+}
+
 export default async function handler(req, res) {
   // The one endpoint on this route an external, unauthenticated-to-Quantum
   // script is meant to reach -- the Team Mapping "read-only API" connector.
@@ -7059,6 +7117,7 @@ export default async function handler(req, res) {
   const me = getSessionUser(req)
   if (!me) return res.status(401).json({ error: 'Not signed in' })
 
+  if ((req.query && req.query.source) === 'sbcache') return handleSbCache(req, res, me, canAccessDashboard)
   if ((req.query && req.query.source) === 'leadsquared') return handleLeadSquared(req, res, me)
   if ((req.query && req.query.source) === 'bigquery') return handleBigQuery(req, res, me)
   if ((req.query && req.query.source) === 'b2c') return handleB2C(req, res, me)

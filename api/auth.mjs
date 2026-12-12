@@ -187,6 +187,23 @@ export default async function handler(req, res) {
     return res.status(204).end()
   }
 
+  // Presence heartbeat: records the signed-in user as active and returns who
+  // was active in the last 2 minutes. Replaces direct browser reads/writes of
+  // the presence table with the public key.
+  if (action === 'presence') {
+    if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+    const user = getSessionUser(req)
+    if (!user) return res.status(401).json({ error: 'Not signed in' })
+    await supabaseAdmin('presence', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({ email: user.email, name: user.name || null, picture: user.picture || null, last_seen: new Date().toISOString() }),
+    }).catch(() => {})
+    const since = new Date(Date.now() - 120000).toISOString()
+    const r = await supabaseAdmin('presence?last_seen=gte.' + encodeURIComponent(since) + '&select=email,name,picture,last_seen&order=last_seen.desc')
+    return res.status(200).json({ users: r.ok ? await r.json() : [] })
+  }
+
   if (action === 'logout') {
     res.setHeader('Set-Cookie', clearCookie())
     return res.status(200).json({ success: true })

@@ -28,12 +28,10 @@
 //   2. Paging without an explicit ORDER BY is a second, independent bug --
 //      every read here orders by row_key, the table's primary key.
 
-const SB_URL = 'https://tsyekthwthxszmsgqfej.supabase.co'
-const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRzeWVrdGh3dGh4c3ptc2dxZmVqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NjkzMDIsImV4cCI6MjA5NTM0NTMwMn0.bdM9h5c3PDu9hgggjBdbA-eb7kfF-79c6txOnCUxRhY'
+import { sbProxyFetch } from './sbProxy'
 const TABLE = 'apps_feed'
 const SELECT = 'user_id_uuid,destination_country,destination_country_group,destination_country_original,intake_category,intake_date,school_name,course_name,first_app_submitted_at,first_app_month,first_app_date,prospect_id,opportunity_id,source,vertical,country2,futwork_human,futwork_ai,sub_source,opp_first_campaign_name'
 
-const headers = extra => Object.assign({ apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY }, extra || {})
 
 // Both throws below include the response body, not just the status -- a
 // PostgREST error for a column the migration hasn't added yet ('column
@@ -43,7 +41,7 @@ const headers = extra => Object.assign({ apikey: SB_KEY, Authorization: 'Bearer 
 // but is missing the newer appv2 columns" -- a bare '(400)' collapses both
 // into the same unhelpful message.
 async function sbGet(params, extraHeaders) {
-  const r = await fetch(SB_URL + '/rest/v1/' + TABLE + '?' + params.toString(), { headers: headers(extraHeaders) })
+  const r = await sbProxyFetch(TABLE, params, extraHeaders)
   if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + '): ' + await r.text())
   const j = await r.json()
   if (!Array.isArray(j)) throw new Error(TABLE + ' returned a non-array response')
@@ -55,7 +53,7 @@ const PAGE = 1000
 async function sbGetPage(cursor) {
   const p = new URLSearchParams({ select: SELECT + ',row_key', order: 'row_key.asc', limit: String(PAGE) })
   if (cursor != null) p.set('row_key', 'gt.' + cursor)
-  const r = await fetch(SB_URL + '/rest/v1/' + TABLE + '?' + p.toString(), { headers: headers() })
+  const r = await sbProxyFetch(TABLE, p)
   if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + '): ' + await r.text())
   const rows = await r.json()
   if (!Array.isArray(rows)) throw new Error(TABLE + ' returned a non-array response')
@@ -116,9 +114,9 @@ export async function fetchAppsCountSince(sinceIso, untilIso) {
   const params = { select: 'row_key', first_app_submitted_at: 'gte.' + sinceIso, limit: '1' }
   const p = new URLSearchParams(params)
   if (untilIso) p.append('first_app_submitted_at', 'lte.' + untilIso)
-  const r = await fetch(SB_URL + '/rest/v1/' + TABLE + '?' + p.toString(), { headers: headers({ Prefer: 'count=exact' }) })
+  const r = await sbProxyFetch(TABLE, p, { prefer: 'count=exact' })
   if (!r.ok) throw new Error(TABLE + ' count failed (' + r.status + '): ' + await r.text())
-  const range = r.headers.get('content-range') || ''
+  const range = r.headers.get('x-content-range') || ''
   const total = range.includes('/') ? parseInt(range.split('/')[1], 10) : NaN
   if (!Number.isFinite(total)) throw new Error(TABLE + ' count: unexpected content-range "' + range + '"')
   return total

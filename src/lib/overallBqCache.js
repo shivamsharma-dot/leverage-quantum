@@ -53,6 +53,7 @@
 // shape, so OverallDashboard.jsx (the only consumer) needed zero changes for any of
 // this -- caching, the chunking, or the fallback.
 
+import { sbProxyFetch } from './sbProxy'
 const API = '/api/crm-leads?source=bigquery'
 
 // The toggle is a per-device preference, like every other lq_* setting (theme, SR
@@ -100,8 +101,6 @@ async function apiGet(mode, params, signal) {
 // endpoint above couldn't complete inside its own time budget. Same technique the
 // whole file used to run unconditionally: keyset pagination on row_key, PostgREST's
 // 1000-row page cap, quoting rule for the Source IN-list.
-const SB_URL = 'https://tsyekthwthxszmsgqfej.supabase.co'
-const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRzeWVrdGh3dGh4c3ptc2dxZmVqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NjkzMDIsImV4cCI6MjA5NTM0NTMwMn0.bdM9h5c3PDu9hgggjBdbA-eb7kfF-79c6txOnCUxRhY'
 const BQ_COLUMNS = [
   'lead_date', 'month', 'Source', 'Sub_Source', 'campaign_name',
   'Total Leads Generated', 'floor_queued', 'Queued on Futwork Human', 'Queued on Futwork AI', 'Queued on Superbot',
@@ -125,7 +124,6 @@ const PAGE = 2000
 
 async function fetchTailDirect({ table, columns, since, until, sources, cursor, signal }) {
   const select = columns.map(c => (/^[a-z_]+$/.test(c) ? c : '"' + c + '"')).join(',')
-  const headers = { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY }
   const rows = []
   let cur = cursor || null
   for (let guard = 0; guard < 2000; guard++) { // 20,00,000-row safety valve
@@ -147,7 +145,7 @@ async function fetchTailDirect({ table, columns, since, until, sources, cursor, 
         p.set('or', NONZERO_OR)
       }
     } else if (cur != null) p.set('row_key', 'gt.' + cur)
-    const r = await fetch(SB_URL + '/rest/v1/' + table + '?' + p.toString(), signal ? { headers, signal } : { headers })
+    const r = await sbProxyFetch(table, p, { signal })
     if (!r.ok) throw new Error(table + ' fallback read failed (' + r.status + ')')
     const page = await r.json()
     if (!Array.isArray(page)) throw new Error(table + ' returned a non-array response')
@@ -213,7 +211,6 @@ export async function fetchOverallBqCampaignRows({ since, until, patterns, signa
   const pats = (patterns || []).map(x => String(x || '').trim()).filter(Boolean)
   if (!pats.length) return []
   const select = BQ_COLUMNS.map(c => (/^[a-z_]+$/.test(c) ? c : '"' + c + '"')).join(',')
-  const headers = { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY }
   const orClause = '(' + pats.map(x => 'campaign_name.ilike."*' + x.replace(/["*]/g, '') + '*"').join(',') + ')'
   // A campaign-name ilike cannot use an index, so one read over a whole month times out in Postgres
   // (57014) and the retries made the Slack Scorecard take over a minute. Split the window into
@@ -235,7 +232,7 @@ export async function fetchOverallBqCampaignRows({ since, until, patterns, signa
       if (cur != null) p.set('row_key', 'gt.' + cur)
       let page = null
       for (let attempt = 0; attempt < 3 && page == null; attempt++) {
-        const r = await fetch(SB_URL + '/rest/v1/overall_bq_daily?' + p.toString(), signal ? { headers, signal } : { headers })
+        const r = await sbProxyFetch('overall_bq_daily', p, { signal })
         if (r.ok) { page = await r.json(); break }
         if (attempt === 2) throw new Error('overall_bq_daily campaign read failed (' + r.status + ')')
         await new Promise(res => setTimeout(res, 300 * (attempt + 1)))

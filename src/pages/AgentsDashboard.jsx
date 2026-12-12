@@ -5,10 +5,8 @@ import Button from '../components/Button'
 import { DashboardSkeleton } from '../components/SkeletonLoader'
 import { C, FONT, Card } from '../ui/dashboardKit'
 
-const SB_URL = 'https://tsyekthwthxszmsgqfej.supabase.co'
-const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRzeWVrdGh3dGh4c3ptc2dxZmVqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NjkzMDIsImV4cCI6MjA5NTM0NTMwMn0.bdM9h5c3PDu9hgggjBdbA-eb7kfF-79c6txOnCUxRhY'
-const SBH = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` }
-async function sbGet(t, q = '') { try { const r = await fetch(`${SB_URL}/rest/v1/${t}${q}`, { headers: SBH }); return r.ok ? r.json() : [] } catch { return [] } }
+// agent_runs is read through the server (no longer readable with the public key).
+async function fetchAgentRuns() { try { const r = await fetch('/api/ask-ai', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'agent_runs_list' }) }); if (!r.ok) return []; const j = await r.json(); return Array.isArray(j.rows) ? j.rows : [] } catch { return [] } }
 
 // AGENTS registry mirrors api/ask-ai.js's own AGENTS map -- only the presentational
 // bits (label/description/schedule) live here; the actual prompt/logic lives server-side.
@@ -92,7 +90,7 @@ export default function AgentsDashboard() {
   const [togglingId, setTogglingId] = useState(null)
 
   const loadRuns = useCallback(async () => {
-    const rows = await sbGet('agent_runs', '?select=*&order=created_at.desc&limit=30')
+    const rows = await fetchAgentRuns()
     setRuns(Array.isArray(rows) ? rows : [])
     setLoading(false)
   }, [])

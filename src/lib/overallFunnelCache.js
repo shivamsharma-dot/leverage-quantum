@@ -13,8 +13,6 @@
 // ALWAYS sorts by a stable key -- pagination without an explicit order is a second,
 // independent bug (page boundaries aren't guaranteed stable across requests otherwise).
 
-const SB_URL = 'https://tsyekthwthxszmsgqfej.supabase.co'
-const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRzeWVrdGh3dGh4c3ptc2dxZmVqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NjkzMDIsImV4cCI6MjA5NTM0NTMwMn0.bdM9h5c3PDu9hgggjBdbA-eb7kfF-79c6txOnCUxRhY'
 
 // NOTE (2026-09-10): the sheet's own 'source' label for organic traffic was renamed
 // from 'Content+Brand' to 'Organic' at some point before 2026-08-01 (confirmed live:
@@ -28,6 +26,7 @@ const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJ
 // that Jan-Jul'26 window. Only 'Organic' is mapped going forward; the old
 // 'Content+Brand' rows fall through to 'Other' (harmless duplication, not double
 // counted as Organic) rather than being aliased.
+import { sbProxyFetch } from './sbProxy'
 const CHANNEL_LABELS = {
   Facebook: 'Meta Ads',
   Google: 'Google Ads',
@@ -43,9 +42,7 @@ async function fetchAllPaginated(params) {
   let offset = 0
   let allRows = []
   for (let guard = 0; guard < 200; guard++) { // 200k row safety valve
-    const r = await fetch(`${SB_URL}/rest/v1/overall_funnel_daily?${params.toString()}`, {
-      headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, Range: `${offset}-${offset + PAGE - 1}` },
-    })
+    const r = await sbProxyFetch('overall_funnel_daily', params, { range: `${offset}-${offset + PAGE - 1}` })
     if (!r.ok) throw new Error(`overall_funnel_daily fetch failed (${r.status})`)
     const page = await r.json()
     if (!Array.isArray(page)) throw new Error('overall_funnel_daily returned a non-array response')

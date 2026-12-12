@@ -1746,6 +1746,17 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
   if (!ANTHROPIC_KEY) return res.status(500).json({ error: 'ANTHROPIC_API_KEY not configured' })
 
+  // Agents page: last 30 runs, read server-side (agent_runs is no longer
+  // readable with the public key).
+  if (req.body && req.body.mode === 'agent_runs_list') {
+    const listMe = getSessionUser(req)
+    if (!listMe) return res.status(401).json({ error: 'Not signed in' })
+    if (!canAccessDashboard(listMe.role, 'agents')) return res.status(403).json({ error: 'Forbidden' })
+    const r = await fetch(`${SB_URL}/rest/v1/agent_runs?select=*&order=created_at.desc&limit=30`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` } })
+    if (!r.ok) return res.status(502).json({ error: 'Read failed (' + r.status + ')' })
+    return res.status(200).json({ rows: await r.json() })
+  }
+
   if (req.body && req.body.mode === 'agent_run') {
     if (req.body.triggered_by === 'cron') {
       const provided = req.headers['x-cron-secret']

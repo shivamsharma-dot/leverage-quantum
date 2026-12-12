@@ -34,15 +34,13 @@
 //   2. Paging without an explicit ORDER BY is a second, independent bug --
 //      every read here orders by row_key, the table's primary key.
 
-const SB_URL = 'https://tsyekthwthxszmsgqfej.supabase.co'
-const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRzeWVrdGh3dGh4c3ptc2dxZmVqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NjkzMDIsImV4cCI6MjA5NTM0NTMwMn0.bdM9h5c3PDu9hgggjBdbA-eb7kfF-79c6txOnCUxRhY'
+import { sbProxyFetch } from './sbProxy'
 const TABLE = 'leverage_careers_v2_daily'
 const SELECT = 'lead_date,source,sub_source,campaign,total_leads,total_interested,won,won_snapshot,spend'
 
-const headers = extra => Object.assign({ apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY }, extra || {})
 
 async function sbGet(params, extraHeaders) {
-  const r = await fetch(SB_URL + '/rest/v1/' + TABLE + '?' + params.toString(), { headers: headers(extraHeaders) })
+  const r = await sbProxyFetch(TABLE, params, extraHeaders)
   if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + ')')
   const j = await r.json()
   if (!Array.isArray(j)) throw new Error(TABLE + ' returned a non-array response')
@@ -55,7 +53,7 @@ async function sbGetPage(params, cursor) {
   const p = new URLSearchParams(params)
   if (cursor != null) p.set('row_key', 'gt.' + cursor)
   p.set('limit', String(PAGE))
-  const r = await fetch(SB_URL + '/rest/v1/' + TABLE + '?' + p.toString(), { headers: headers() })
+  const r = await sbProxyFetch(TABLE, p)
   if (!r.ok) throw new Error(TABLE + ' read failed (' + r.status + ')')
   const rows = await r.json()
   if (!Array.isArray(rows)) throw new Error(TABLE + ' returned a non-array response')
