@@ -48,7 +48,9 @@ async function sbGet(params, extraHeaders) {
   return j
 }
 
-const PAGE = 1000
+// 4,000 rows a request (about 2.9 MB) since reads now go through the server
+// (sbProxy), which adds a fixed cost per request; the server caps at 5,000.
+const PAGE = 4000
 
 async function sbGetPage(cursor) {
   const p = new URLSearchParams({ select: SELECT + ',row_key', order: 'row_key.asc', limit: String(PAGE) })

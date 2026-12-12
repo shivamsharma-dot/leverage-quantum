@@ -6984,8 +6984,15 @@ async function handleSbCache(req, res, me, canAccessDashboard) {
     headers.Prefer = String(prefer)
   }
   const { supabaseAdmin } = await import('../lib/auth.mjs')
-  const r = await supabaseAdmin(table + '?' + q, { headers })
-  const body = await r.text()
+  // A hung read must fail fast so the page's own retry can run, instead of
+  // spinning until Vercel's function limit.
+  let r, body
+  try {
+    r = await supabaseAdmin(table + '?' + q, { headers, signal: AbortSignal.timeout(25000) })
+    body = await r.text()
+  } catch (e) {
+    return res.status(504).json({ error: 'Cache read timed out' })
+  }
   const cr = r.headers.get('content-range')
   if (cr) res.setHeader('X-Content-Range', cr)
   res.setHeader('Content-Type', 'application/json')
