@@ -28,6 +28,15 @@ export async function fakeApi(page, opts = {}) {
   const perPart = opts.perPart ?? 2
   await page.route('**/*', async route => {
     const url = new URL(route.request().url())
+    const STORE = 'tsyekthwthxszmsgqfej.supabase.co'
+    const link = url.hostname === STORE && url.pathname.match(/\/storage\/v1\/object\/sign\/quantum-cache\/apps\/(\d)\.json\.gz$/)
+    if (link) {
+      calls.push('LINK part ' + link[1] + (route.request().headers().cookie ? ' WITH COOKIE' : ''))
+      const st = typeof opts.linkStatus === 'function' ? opts.linkStatus() : (opts.linkStatus || 200)
+      if (st !== 200) return route.fulfill({ status: st, contentType: 'application/json', body: '{"error":"expired"}' })
+      const p = Number(link[1])
+      return route.fulfill({ status: 200, contentType: 'application/octet-stream', headers: { 'access-control-allow-origin': '*' }, body: partFile(version, Array.from({ length: perPart }, (_, k) => appsRow(p * perPart + k))) })
+    }
     if (url.hostname !== 'localhost') { calls.push('EXTERNAL ' + url.host); return route.abort() }
     if (!url.pathname.startsWith('/api/')) return route.continue()
     calls.push(url.pathname + url.search)
@@ -46,7 +55,8 @@ export async function fakeApi(page, opts = {}) {
       if (!q.get('part')) {
         if (mode !== 'fresh') return json({ fresh: false, reason: 'stale' })
         const parts = q.get('parts').split(',')
-        return json({ fresh: true, parts: Object.fromEntries(parts.map(p => [p, { bytes: 400, version }])) })
+        const withLink = p => (opts.links && q.get('kind') === 'apps') ? { url: 'https://tsyekthwthxszmsgqfej.supabase.co/storage/v1/object/sign/quantum-cache/apps/' + p + '.json.gz?token=t' } : {}
+        return json({ fresh: true, parts: Object.fromEntries(parts.map(p => [p, { bytes: 400, version, ...withLink(p) }])) })
       }
       const st = typeof opts.partStatus === 'function' ? opts.partStatus() : (opts.partStatus || 200)
       if (st !== 200) return json({ fresh: false }, st)

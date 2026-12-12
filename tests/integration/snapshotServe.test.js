@@ -87,3 +87,36 @@ describe('handleSnapshot: file requests', () => {
     expect(res.statusCode).toBe(400)
   })
 })
+
+describe('handleSnapshot: 60-second links for Apps (2026-12-12)', () => {
+  const signer = (fail = false) => vi.fn(async (paths, seconds) => {
+    if (fail) throw new Error('sign failed')
+    return Object.fromEntries(paths.map(p => [p, 'https://store.test/sign/' + p + '?token=t&s=' + seconds]))
+  })
+  it('adds a link per part, signed for 60 seconds, after the checks pass', async () => {
+    const res = mockRes(); const d = { ...deps(), signLinks: signer() }
+    await handleSnapshot({ query: { kind: 'apps', parts: '0,7' } }, res, d)
+    expect(d.signLinks).toHaveBeenCalledWith(['apps/0.json.gz', 'apps/7.json.gz'], 60)
+    expect(res.body.fresh).toBe(true)
+    expect(res.body.parts['0']).toEqual({ bytes: 10, version: V, url: 'https://store.test/sign/apps/0.json.gz?token=t&s=60' })
+    expect(res.body.parts['7'].url).toMatch(/apps\/7\.json\.gz/)
+  })
+  it('never signs links for Overall', async () => {
+    const res = mockRes(); const d = { ...deps(), signLinks: signer() }
+    await handleSnapshot({ query: { kind: 'overall', parts: '2026-11' } }, res, d)
+    expect(d.signLinks).not.toHaveBeenCalled()
+    expect(res.body.parts['2026-11'].url).toBeUndefined()
+  })
+  it('does not sign anything when the files are out of date', async () => {
+    const res = mockRes(); const d = { ...deps({ version: '2026-12-12T09:00:00Z' }), signLinks: signer() }
+    await handleSnapshot({ query: { kind: 'apps', parts: '0' } }, res, d)
+    expect(res.body.fresh).toBe(false)
+    expect(d.signLinks).not.toHaveBeenCalled()
+  })
+  it('still answers fresh, without links, when signing fails', async () => {
+    const res = mockRes(); const d = { ...deps(), signLinks: signer(true) }
+    await handleSnapshot({ query: { kind: 'apps', parts: '0' } }, res, d)
+    expect(res.statusCode).toBe(200)
+    expect(res.body).toEqual({ fresh: true, parts: { 0: { bytes: 10, version: V } } })
+  })
+})

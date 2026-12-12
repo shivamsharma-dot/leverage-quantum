@@ -7093,7 +7093,8 @@ export default async function handler(req, res) {
     return handleSbCache(req, res, me, canAccessDashboard)
   }
   // Snapshot files (Overall months, Apps parts) written by the sync workflows to
-  // Supabase Storage; served through here only, never as a public link. See
+  // Supabase Storage; Overall is served through here only, Apps gets 60-second links
+  // after the same checks (owner's call, 2026-12-12). See
   // lib/snapshotServe.mjs. Each kind is gated on the same pages as its table.
   if ((req.query && req.query.source) === 'snapshot') {
     const kindName = String((req.query && req.query.kind) || '')
@@ -7114,6 +7115,22 @@ export default async function handler(req, res) {
         if (!r.ok) return {}
         const byKey = Object.fromEntries((await r.json()).map(x => [x.part_key, x.version]))
         return Object.fromEntries(parts.map(p => [p, byKey[keyOf(p)] || null]))
+      },
+      // Apps only (see SNAPSHOT_KINDS): one batch call signs every part for 60 s.
+      signLinks: async (paths, seconds) => {
+        const r = await fetch(base + '/storage/v1/object/sign/quantum-cache', {
+          method: 'POST',
+          headers: { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expiresIn: seconds, paths }),
+          signal: AbortSignal.timeout(8000),
+        })
+        if (!r.ok) throw new Error('sign ' + r.status)
+        const out = {}
+        for (const x of (await r.json()) || []) {
+          const u = x && !x.error && (x.signedURL || x.signedUrl)
+          if (u && paths.includes(x.path)) out[x.path] = base + '/storage/v1' + u
+        }
+        return out
       },
       readObject: async path => {
         try {

@@ -106,14 +106,28 @@ export async function fetchSnapshot(kind, parts, { signal, onProgress, fetchImpl
       got += n
       if (onProgress) onProgress(total > 0 ? Math.min(1, got / total) : 0)
     }
+    const viaQuantum = (part, want) => f(base + '&part=' + encodeURIComponent(part) + '&version=' + encodeURIComponent(want), init)
     const files = await Promise.all(parts.map(async part => {
       const want = m.parts[part].version
-      const r = await f(base + '&part=' + encodeURIComponent(part) + '&version=' + encodeURIComponent(want), init)
-      if (!r.ok) throw new Error('part ' + part + ' ' + r.status)
-      const buf = await readWithProgress(r, tick)
-      const file = await gunzipJson(buf)
-      if (!file || file.version !== want) throw new Error('part ' + part + ' version mismatch')
-      return { part, buf, file }
+      const load = async r => {
+        if (!r.ok) throw new Error('part ' + part + ' ' + r.status)
+        let n = 0
+        const buf = await readWithProgress(r, k => { n += k; tick(k) })
+        const file = await gunzipJson(buf)
+        if (!file || file.version !== want) { tick(-n); throw new Error('part ' + part + ' version mismatch') }
+        return { part, buf, file }
+      }
+      // Apps parts come with a 60-second storage link; no cookies go to that host.
+      // If the link fails for any reason, the part is fetched through Quantum instead.
+      const url = m.parts[part].url
+      if (url) {
+        try {
+          return await load(await f(url, { ...(init || {}), credentials: 'omit' }))
+        } catch (e) {
+          if (e && e.name === 'AbortError') throw e
+        }
+      }
+      return load(await viaQuantum(part, want))
     }))
     if (onProgress) onProgress(1)
     return { versions: Object.fromEntries(parts.map(p => [p, m.parts[p].version])), files }

@@ -5,11 +5,26 @@ import { fakeApi, appsRow } from './fixtures.js'
 const totalCard = page => page.locator('div', { has: page.getByText('Total Applications', { exact: true }) })
   .filter({ hasText: /Total Applications\s*[\d,]+/ }).last()
 
-test('first visit loads Apps from the snapshot parts through Quantum, never a storage link', async ({ page }) => {
+test('first visit downloads the Apps parts from their 60-second links, without cookies', async ({ page }) => {
+  const calls = await fakeApi(page, { perPart: 2, links: true })
+  await page.goto('/dashboard/apps')
+  await expect(totalCard(page)).toContainText('16', { timeout: 20000 })
+  expect(calls.filter(c => c.startsWith('LINK part')).length).toBe(8)
+  expect(calls.filter(c => c.includes('WITH COOKIE'))).toEqual([])
+  expect(calls.filter(c => c.includes('source=snapshot') && c.includes('part=')).length).toBe(0)
+})
+
+test('when the links fail, each part comes through Quantum instead', async ({ page }) => {
+  const calls = await fakeApi(page, { perPart: 2, links: true, linkStatus: 400 })
+  await page.goto('/dashboard/apps')
+  await expect(totalCard(page)).toContainText('16', { timeout: 20000 })
+  expect(calls.filter(c => c.includes('source=snapshot') && c.includes('part=')).length).toBe(8)
+})
+
+test('without links, the parts come through Quantum', async ({ page }) => {
   const calls = await fakeApi(page, { perPart: 2 })
   await page.goto('/dashboard/apps')
   await expect(totalCard(page)).toContainText('16', { timeout: 20000 })
-  expect(calls.filter(c => c.startsWith('EXTERNAL') && /supabase/.test(c))).toEqual([])
   expect(calls.filter(c => c.includes('source=snapshot') && c.includes('part=')).length).toBe(8)
 })
 

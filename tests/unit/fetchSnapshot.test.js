@@ -46,3 +46,40 @@ describe('fetchSnapshot', () => {
     await expect(fetchSnapshot('apps', ['a'], { fetchImpl: f })).rejects.toMatchObject({ name: 'AbortError' })
   })
 })
+
+describe('fetchSnapshot with 60-second links', () => {
+  const withUrls = parts => ({ fresh: true, parts: Object.fromEntries(parts.map(p => [p, { bytes: 5, version: V, url: 'https://store.test/' + p }])) })
+  function linkFetch({ files, direct = {}, proxy = {} }) {
+    return vi.fn(async (url, init) => {
+      if (url.startsWith('https://store.test/')) {
+        const p = url.slice('https://store.test/'.length)
+        if (direct[p]) return { ok: false, status: direct[p], body: null, arrayBuffer: async () => new ArrayBuffer(0) }
+        return { ok: true, status: 200, headers: { get: () => null }, body: null, arrayBuffer: async () => files[p] }
+      }
+      const u = new URL(url, 'https://q.test')
+      if (!u.searchParams.get('part')) return { ok: true, status: 200, json: async () => withUrls(['a', 'b']) }
+      const p = u.searchParams.get('part')
+      if (proxy[p]) return { ok: false, status: proxy[p], body: null, arrayBuffer: async () => new ArrayBuffer(0) }
+      return { ok: true, status: 200, headers: { get: () => null }, body: null, arrayBuffer: async () => files[p] }
+    })
+  }
+  it('downloads each part from its link and sends no cookies there', async () => {
+    const f = linkFetch({ files: { a: gz(file('a')), b: gz(file('b')) } })
+    const out = await fetchSnapshot('apps', ['a', 'b'], { fetchImpl: f })
+    expect(out.files.map(x => x.file.rows[0][0])).toEqual(['a', 'b'])
+    const direct = f.mock.calls.filter(([u]) => u.startsWith('https://store.test/'))
+    expect(direct.length).toBe(2)
+    expect(direct.every(([, init]) => init && init.credentials === 'omit')).toBe(true)
+    expect(f.mock.calls.some(([u]) => /[?&]part=/.test(u))).toBe(false)
+  })
+  it('falls back to Quantum for a part whose link fails', async () => {
+    const f = linkFetch({ files: { a: gz(file('a')), b: gz(file('b')) }, direct: { b: 400 } })
+    const out = await fetchSnapshot('apps', ['a', 'b'], { fetchImpl: f })
+    expect(out.files.map(x => x.file.rows[0][0])).toEqual(['a', 'b'])
+    expect(f.mock.calls.filter(([u]) => /[?&]part=b/.test(u)).length).toBe(1)
+  })
+  it('returns null when both the link and the fallback fail', async () => {
+    const f = linkFetch({ files: { a: gz(file('a')), b: gz(file('b')) }, direct: { b: 400 }, proxy: { b: 409 } })
+    expect(await fetchSnapshot('apps', ['a', 'b'], { fetchImpl: f })).toBeNull()
+  })
+})
