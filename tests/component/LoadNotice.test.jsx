@@ -44,3 +44,14 @@ describe('LoadNotice', () => {
     expect(screen.getByRole('status').textContent.length).toBeGreaterThan(400)
   })
 })
+
+describe('LoadNotice copy-failed', () => {
+  it('says this device could not keep a copy, without alarming', async () => {
+    const { render, screen } = await import('@testing-library/react')
+    const LoadNotice = (await import('../../src/components/LoadNotice.jsx')).default
+    render(<LoadNotice state="copy-failed" />)
+    const el = screen.getByRole('status')
+    expect(el).toHaveTextContent(/couldn.t keep a copy/i)
+    expect(el).toHaveTextContent(/next visit/i)
+  })
+})

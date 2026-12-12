@@ -3,7 +3,7 @@ import { C, FONT } from '../ui/dashboardKit'
 
 // One-line status for a page's data (2026-12-12): first-load progress, a quiet
 // "refreshing" note while a saved copy is on screen, or a failed refresh with Retry.
-// state: null | 'loading' | 'refreshing' | 'refresh-failed'
+// state: null | 'loading' | 'refreshing' | 'refresh-failed' | 'copy-failed'
 const timeFmt = d => (d instanceof Date && !Number.isNaN(d.getTime()))
   ? d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   : 'earlier'
@@ -36,6 +36,13 @@ export default function LoadNotice({ state, label = 'Loading', progress, copyTim
     return (
       <div role="status" aria-live="polite" style={{ ...box, color: C.muted }}>
         Refreshing… showing the copy from {timeFmt(copyTime)} until the latest data arrives.
+      </div>
+    )
+  }
+  if (state === 'copy-failed') {
+    return (
+      <div role="status" aria-live="polite" style={{ ...box, color: C.muted }}>
+        This browser couldn’t keep a copy of the data (its storage may be full), so your next visit downloads it again.
       </div>
     )
   }

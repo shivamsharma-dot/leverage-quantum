@@ -58,6 +58,7 @@ export async function fakeApi(page, opts = {}) {
         const withLink = p => (opts.links && q.get('kind') === 'apps') ? { url: 'https://tsyekthwthxszmsgqfej.supabase.co/storage/v1/object/sign/quantum-cache/apps/' + p + '.json.gz?token=t' } : {}
         return json({ fresh: true, parts: Object.fromEntries(parts.map(p => [p, { bytes: 400, version, ...withLink(p) }])) })
       }
+      if (opts.partDelayMs) await new Promise(r => setTimeout(r, opts.partDelayMs))
       const st = typeof opts.partStatus === 'function' ? opts.partStatus() : (opts.partStatus || 200)
       if (st !== 200) return json({ fresh: false }, st)
       const p = Number(q.get('part'))

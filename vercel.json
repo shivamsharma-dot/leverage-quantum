@@ -1,4 +1,5 @@
 {
+  "buildCommand": "npm test && npm run build",
   "installCommand": "npm install",
   "regions": [
     "sin1"

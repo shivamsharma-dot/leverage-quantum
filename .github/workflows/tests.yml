@@ -1,0 +1,38 @@
+name: Tests
+
+# Runs the unit, integration and component tests (Vitest) and the browser tests
+# (Playwright, in the runner's installed Google Chrome) on every push to main and on
+# pull requests (2026-12-12). Vercel also runs `npm test` before each build, so a
+# failing unit test stops the deploy; the browser tests here are the slower, fuller check.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Unit, integration and component tests
+        run: npm test
+      - name: Browser tests
+        run: npx playwright test
+      - name: Keep the browser test report when something fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: test-results/
+          retention-days: 7

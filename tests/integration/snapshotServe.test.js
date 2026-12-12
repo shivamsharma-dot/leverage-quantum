@@ -95,7 +95,7 @@ describe('handleSnapshot: 60-second links for Apps (2026-12-12)', () => {
   })
   it('adds a link per part, signed for 60 seconds, after the checks pass', async () => {
     const res = mockRes(); const d = { ...deps(), signLinks: signer() }
-    await handleSnapshot({ query: { kind: 'apps', parts: '0,7' } }, res, d)
+    await handleSnapshot({ query: { kind: 'apps', parts: '0,7', links: '1' } }, res, d)
     expect(d.signLinks).toHaveBeenCalledWith(['apps/0.json.gz', 'apps/7.json.gz'], 60)
     expect(res.body.fresh).toBe(true)
     expect(res.body.parts['0']).toEqual({ bytes: 10, version: V, url: 'https://store.test/sign/apps/0.json.gz?token=t&s=60' })
@@ -103,20 +103,42 @@ describe('handleSnapshot: 60-second links for Apps (2026-12-12)', () => {
   })
   it('never signs links for Overall', async () => {
     const res = mockRes(); const d = { ...deps(), signLinks: signer() }
-    await handleSnapshot({ query: { kind: 'overall', parts: '2026-11' } }, res, d)
+    await handleSnapshot({ query: { kind: 'overall', parts: '2026-11', links: '1' } }, res, d)
     expect(d.signLinks).not.toHaveBeenCalled()
     expect(res.body.parts['2026-11'].url).toBeUndefined()
   })
   it('does not sign anything when the files are out of date', async () => {
     const res = mockRes(); const d = { ...deps({ version: '2026-12-12T09:00:00Z' }), signLinks: signer() }
-    await handleSnapshot({ query: { kind: 'apps', parts: '0' } }, res, d)
+    await handleSnapshot({ query: { kind: 'apps', parts: '0', links: '1' } }, res, d)
     expect(res.body.fresh).toBe(false)
     expect(d.signLinks).not.toHaveBeenCalled()
   })
   it('still answers fresh, without links, when signing fails', async () => {
     const res = mockRes(); const d = { ...deps(), signLinks: signer(true) }
-    await handleSnapshot({ query: { kind: 'apps', parts: '0' } }, res, d)
+    await handleSnapshot({ query: { kind: 'apps', parts: '0', links: '1' } }, res, d)
     expect(res.statusCode).toBe(200)
     expect(res.body).toEqual({ fresh: true, parts: { 0: { bytes: 10, version: V } } })
+  })
+})
+
+describe('handleSnapshot: links only on request, with their own limit', () => {
+  const signer = () => vi.fn(async paths => Object.fromEntries(paths.map(p => [p, 'https://store.test/' + p])))
+  it('a plain freshness check never signs links', async () => {
+    const res = mockRes(); const d = { ...deps(), signLinks: signer() }
+    await handleSnapshot({ query: { kind: 'apps', parts: '0' } }, res, d)
+    expect(d.signLinks).not.toHaveBeenCalled()
+    expect(res.body.parts['0'].url).toBeUndefined()
+  })
+  it('stops when the link limit is used up, before signing', async () => {
+    const res = mockRes(); const d = { ...deps(), signLinks: signer(), limitLinks: vi.fn(async () => true) }
+    await handleSnapshot({ query: { kind: 'apps', parts: '0', links: '1' } }, res, d)
+    expect(d.limitLinks).toHaveBeenCalledTimes(1)
+    expect(d.signLinks).not.toHaveBeenCalled()
+    expect(res.body).toBeUndefined()
+  })
+  it('checks the link limit only when links are asked for', async () => {
+    const res = mockRes(); const d = { ...deps(), signLinks: signer(), limitLinks: vi.fn(async () => false) }
+    await handleSnapshot({ query: { kind: 'apps', parts: '0' } }, res, d)
+    expect(d.limitLinks).not.toHaveBeenCalled()
   })
 })

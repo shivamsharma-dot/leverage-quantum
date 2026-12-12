@@ -16,6 +16,7 @@ import { usePresence } from '../hooks/usePresence'
 import { useAuth } from '../hooks/useAuth'
 import { resolveSheetUrl } from '../lib/dataSources'
 import { fetchMonthlyQlsRows, fetchMonthlyQlsSyncedAt } from '../lib/monthlyQlsCache'
+import WaitingNote from '../components/WaitingNote'
 
 const SHEET_CSV = 'https://docs.google.com/spreadsheets/d/1r-e6pBCN5ysfeD3Eq6sxgLmf97mdeTtloMPylqnx6Ew/gviz/tq?tqx=out:csv&sheet=Qlops';
 // Monthly QLs no longer reads a sheet -- it reads Quantum's own BigQuery-backed
@@ -1625,7 +1626,12 @@ export default function LeadQualificationDashboard({ forcedView, embedded, initi
         {/* -- BODY --------------------------------------------------- */}
         <div style={{ flex: 1, overflowY: 'auto', padding: '20px 28px' }}>
           {loading && rows.length === 0 && monthlyRows.length === 0 ? (
-          <DashboardSkeleton/>
+          <>
+            <WaitingNote
+              label={view === 'daily' ? 'Loading the Daily QLs sheet' : 'Loading Monthly QLs'}
+              hint={view === 'daily' ? 'This page reads a Google Sheet, which can take up to a minute to answer.' : 'The database is answering slowly right now.'} />
+            <DashboardSkeleton/>
+          </>
         ) : (
             <>
             {view === 'daily' && (<>

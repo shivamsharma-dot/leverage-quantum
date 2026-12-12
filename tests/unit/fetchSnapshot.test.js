@@ -83,3 +83,16 @@ describe('fetchSnapshot with 60-second links', () => {
     expect(await fetchSnapshot('apps', ['a', 'b'], { fetchImpl: f })).toBeNull()
   })
 })
+
+describe('which calls ask for links', () => {
+  it('fetchSnapshot asks for links; fetchSnapshotManifest does not', async () => {
+    const { fetchSnapshotManifest } = await import('../../src/lib/snapshotRows.js')
+    const manifest = { fresh: true, parts: { a: { bytes: 5, version: V } } }
+    const f1 = makeFetch({ manifest, files: { a: gz(file('a')) } })
+    await fetchSnapshot('apps', ['a'], { fetchImpl: f1 })
+    expect(f1.mock.calls[0][0]).toMatch(/[?&]links=1(&|$)/)
+    const f2 = makeFetch({ manifest })
+    await fetchSnapshotManifest('apps', ['a'], { fetchImpl: f2 })
+    expect(f2.mock.calls[0][0]).not.toMatch(/links=/)
+  })
+})

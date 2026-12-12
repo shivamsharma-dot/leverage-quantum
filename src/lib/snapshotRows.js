@@ -79,10 +79,10 @@ const initFor = signal => (signal ? { credentials: 'include', signal } : { crede
 
 // Asks only whether the files are current (no download). Returns the manifest
 // { fresh: true, parts: { part: { bytes, version } } } or null. Aborts are re-thrown.
-export async function fetchSnapshotManifest(kind, parts, { signal, fetchImpl } = {}) {
+export async function fetchSnapshotManifest(kind, parts, { signal, fetchImpl, links = false } = {}) {
   const f = fetchImpl || ((...a) => fetch(...a))
   try {
-    const mr = await f(snapshotBase(kind) + '&parts=' + encodeURIComponent(parts.join(',')), initFor(signal))
+    const mr = await f(snapshotBase(kind) + '&parts=' + encodeURIComponent(parts.join(',')) + (links ? '&links=1' : ''), initFor(signal))
     if (!mr.ok) return null
     const m = await mr.json()
     if (!m || !m.fresh || !m.parts || parts.some(p => !m.parts[p] || !m.parts[p].version)) return null
@@ -98,7 +98,7 @@ export async function fetchSnapshot(kind, parts, { signal, onProgress, fetchImpl
   const base = snapshotBase(kind)
   const init = initFor(signal)
   try {
-    const m = await fetchSnapshotManifest(kind, parts, { signal, fetchImpl: f })
+    const m = await fetchSnapshotManifest(kind, parts, { signal, fetchImpl: f, links: true })
     if (!m) return null
     const total = parts.reduce((a, p) => a + ((m.parts[p] && m.parts[p].bytes) || 0), 0)
     let got = 0

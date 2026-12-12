@@ -7108,6 +7108,7 @@ export default async function handler(req, res) {
     const base = process.env.SUPABASE_URL
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY
     return handleSnapshot(req, res, {
+      limitLinks: () => limited(res, 'snaplink:' + me.email, 30, 600),
       readVersions: async (kind, parts) => {
         const keyOf = p => kind === 'apps' ? 'apps_feed' : 'overall_bq_daily:' + p
         const list = '(' + [...new Set(parts.map(keyOf))].map(k => '"' + k + '"').join(',') + ')'

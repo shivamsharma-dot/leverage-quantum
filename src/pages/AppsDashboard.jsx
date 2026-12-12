@@ -288,6 +288,7 @@ export default function AppsDashboard({ embedded, initialFrom, initialTo } = {})
   const mountedRef = useRef(false)
   const [progress, setProgress] = useState(null)
   const [notice, setNotice] = useState(null) // null | 'refreshing' | 'refresh-failed'
+  const [copyFailed, setCopyFailed] = useState(false)
   const paint = (r, s) => { setRows(r); setSyncedAt(s); setError('') }
   const fetchLatest = async (signal, onProgress) => {
     const [snap, live] = await Promise.all([
@@ -307,10 +308,11 @@ export default function AppsDashboard({ embedded, initialFrom, initialTo } = {})
     if (!got.rows.length) return
     const save = async () => {
       const parts = got.parts || [await packRowsAsPart(got.rows)]
-      await idbSet(COPY_KEY, { v: 2, ts: Date.now(), version: got.version, syncedAt: got.syncedAt ? got.syncedAt.toISOString() : null, parts })
+      const ok = await idbSet(COPY_KEY, { v: 2, ts: Date.now(), version: got.version, syncedAt: got.syncedAt ? got.syncedAt.toISOString() : null, parts })
+      if (mountedRef.current) setCopyFailed(ok === false)
     }
     const idle = window.requestIdleCallback || (fn => setTimeout(fn, 200))
-    idle(() => { save().catch(() => {}) })
+    idle(() => { save().catch(() => { if (mountedRef.current) setCopyFailed(true) }) })
   }
   const load = async (force) => {
     if (abortRef.current) abortRef.current.abort()
@@ -608,6 +610,7 @@ export default function AppsDashboard({ embedded, initialFrom, initialTo } = {})
           {notice && !loading && (
             <LoadNotice state={notice} copyTime={syncedAt} onRetry={() => load(true)} />
           )}
+          {!notice && !loading && copyFailed && <LoadNotice state="copy-failed" />}
           {loading ? (
             progress != null
               ? <LoadNotice state="loading" label="Loading applications" progress={progress} />

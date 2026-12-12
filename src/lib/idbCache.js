@@ -63,18 +63,24 @@ export async function idbGet(key) {
 // Stores `value` under `key`. Best-effort -- a failure here is swallowed, not
 // thrown, since this is only ever a speed optimisation on top of a real fetch
 // that already succeeded.
+// Returns true once stored, false when the browser refused (no IndexedDB, storage
+// full, ...), or null when it only took longer than IDB_TIMEOUT_MS (it may still land).
 export async function idbSet(key, value) {
   try {
-    await withTimeout((async () => {
+    return await withTimeout((async () => {
       const db = await openDb()
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite')
         tx.objectStore(STORE_NAME).put(value, key)
         tx.oncomplete = () => resolve()
         tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error)
       })
-    })(), undefined)
-  } catch (_) { /* best effort only */ }
+      return true
+    })(), null)
+  } catch (_) {
+    return false
+  }
 }
 
 export async function idbDelete(key) {
