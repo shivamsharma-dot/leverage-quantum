@@ -195,7 +195,68 @@ async function fetchRowsWithFallback(mode, table, columns, { since, until, sourc
 // signal: optional AbortSignal -- see the comment on fetchRowsWithFallback.
 export async function fetchOverallBqRows({ since, until, sources, signal }) {
   if (!since || !until) throw new Error('fetchOverallBqRows needs both since and until')
+  const snap = await fetchFromMonthSnapshots({ since, until, sources, signal })
+  if (snap) return snap
   return fetchRowsWithFallback('overall_bq_rows', 'overall_bq_daily', BQ_COLUMNS, { since, until, sources, signal })
+}
+
+// 2026-12-12: the month files .github/workflows/overall-bq-sync.yml writes after each
+// sync (one gzipped file per calendar month, all-zero rows left out). The server
+// (overall_bq_snapshot) only hands out links when the files match the table as it is
+// right now, so this returns exactly what the live read would. Returns null on any
+// problem, and the caller reads the table live. Ranges over 12 months skip it.
+function monthKeysBetween(since, until) {
+  const out = []
+  let y = +since.slice(0, 4), m = +since.slice(5, 7)
+  const ey = +until.slice(0, 4), em = +until.slice(5, 7)
+  while (y < ey || (y === ey && m <= em)) {
+    out.push(y + '-' + String(m).padStart(2, '0'))
+    if (++m === 13) { y++; m = 1 }
+  }
+  return out
+}
+async function gunzipJson(res) {
+  const buf = await res.arrayBuffer()
+  const b = new Uint8Array(buf)
+  if (b[0] === 0x1f && b[1] === 0x8b) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('no gzip support')
+    return JSON.parse(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text())
+  }
+  return JSON.parse(new TextDecoder().decode(b))
+}
+async function fetchFromMonthSnapshots({ since, until, sources, signal }) {
+  try {
+    const months = monthKeysBetween(since, until)
+    if (!months.length || months.length > 12) return null
+    const j = await apiGet('overall_bq_snapshot', { months: months.join(',') }, signal)
+    if (!j || !j.fresh || !j.urls) return null
+    const list = (sources || []).filter(x => x && x !== 'All')
+    const want = list.length ? new Set(list) : null
+    const files = await Promise.all(months.map(async mk => {
+      const r = await fetch(j.urls[mk], { cache: 'no-store', signal })
+      if (!r.ok) throw new Error('snapshot ' + mk + ' ' + r.status)
+      return gunzipJson(r)
+    }))
+    const out = []
+    for (const f of files) {
+      if (!f || f.v !== 1 || !Array.isArray(f.cols) || !Array.isArray(f.rows)) return null
+      const iso = f.cols.indexOf('lead_date_iso')
+      const src = f.cols.indexOf('Source')
+      if (iso < 0) return null
+      for (const a of f.rows) {
+        const d = a[iso]
+        if (!d || d < since || d > until) continue
+        if (want && !want.has(a[src])) continue
+        const o = {}
+        for (let i = 0; i < f.cols.length; i++) if (i !== iso) o[f.cols[i]] = a[i]
+        out.push(o)
+      }
+    }
+    return out
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e
+    return null
+  }
 }
 
 // Only the rows of campaigns whose name contains one of `patterns` (the Settings >

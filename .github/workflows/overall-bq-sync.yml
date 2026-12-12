@@ -59,6 +59,11 @@ on:
         required: false
         type: boolean
         default: false
+      snapshot_only:
+        description: 'Only rebuild every month snapshot file from overall_bq_daily (no BigQuery read)'
+        required: false
+        type: boolean
+        default: false
 
 # One sync at a time. Two overlapping runs would interleave their sync_id stamps
 # and the loser's prune step would delete the winner's freshly written rows.
@@ -75,6 +80,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Query the Overall saved query and upsert into overall_bq_daily
+        if: ${{ github.event.inputs.snapshot_only != 'true' }}
         env:
           PYTHONUNBUFFERED: '1'
           SB_URL: https://tsyekthwthxszmsgqfej.supabase.co
@@ -826,3 +832,144 @@ jobs:
           print('Sync complete.')
           PYEOF
 
+      # 2026-12-12: one gzipped file per calendar month of overall_bq_daily (all-zero rows
+      # left out, the same filter as the page's live read), in Supabase Storage, private
+      # bucket quantum-cache, folder overall/. The page's first visit downloads the one or
+      # two months it needs instead of paging the table (see overall_bq_snapshot in
+      # api/crm-leads.js). overall/manifest.json is written LAST and carries the table's
+      # newest synced_at; the server hands out links only when that equals the table's
+      # newest synced_at right now, so a failed or half-finished run just means the page
+      # reads the table live as before. Keep COLS in step with BQ_COLUMNS in
+      # src/lib/overallBqCache.js.
+      - name: Build the Overall month snapshot files
+        env:
+          PYTHONUNBUFFERED: '1'
+          SB_URL: https://tsyekthwthxszmsgqfej.supabase.co
+          SB_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FULL_RESYNC: ${{ github.event.inputs.full_resync }}
+          SNAPSHOT_ONLY: ${{ github.event.inputs.snapshot_only }}
+        run: |
+          python3 << 'PYEOF'
+          import json, os, gzip, time, urllib.request, urllib.parse, urllib.error
+          from datetime import datetime, timezone, timedelta, date
+
+          SB_URL = os.environ['SB_URL']
+          SB_KEY = os.environ['SB_KEY']
+          if not SB_KEY:
+              raise SystemExit('SUPABASE_SERVICE_ROLE_KEY is missing.')
+          BUCKET = 'quantum-cache'
+          TABLE = 'overall_bq_daily'
+          COLS = ['lead_date', 'month', 'Source', 'Sub_Source', 'campaign_name',
+                  'Total Leads Generated', 'floor_queued', 'Queued on Futwork Human', 'Queued on Futwork AI',
+                  'Queued on Superbot', 'Futwork Human QL', 'Futwork AI QL', 'Superbot AI QL',
+                  'Total_Spends', 'Total Apps', 'Total Offers', 'Total Deposits', 'Total RAUs']
+          NUMS = COLS[5:]
+          NONZERO = '(' + ','.join(('"%s"' % c if ' ' in c else c) + '.gt.0' for c in NUMS) + ')'
+          SELECT = ','.join(('"%s"' % c if not c.replace('_', '').islower() else c) for c in COLS) + ',row_key,lead_date_iso'
+          ALL = (os.environ.get('FULL_RESYNC') or '').lower() == 'true' or (os.environ.get('SNAPSHOT_ONLY') or '').lower() == 'true'
+
+          def call(path, method='GET', data=None, extra=None, timeout=120):
+              headers = {'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY}
+              if extra:
+                  headers.update(extra)
+              req = urllib.request.Request(SB_URL + path, data=data, method=method, headers=headers)
+              with urllib.request.urlopen(req, timeout=timeout) as r:
+                  return r.read()
+
+          def get_json(path):
+              last = None
+              for attempt in range(5):
+                  try:
+                      return json.loads(call(path))
+                  except Exception as e:
+                      last = e
+                      print('read failed, retrying:', repr(e)[:200])
+                      time.sleep(3 * (attempt + 1))
+              raise SystemExit('Could not read %s: %r' % (path[:80], last))
+
+          def newest_synced_at():
+              j = get_json('/rest/v1/' + TABLE + '?select=synced_at&order=synced_at.desc&limit=1')
+              return j[0]['synced_at'] if j else None
+
+          def bound(direction):
+              j = get_json('/rest/v1/' + TABLE + '?select=lead_date_iso&lead_date_iso=not.is.null&order=lead_date_iso.' + direction + '&limit=1')
+              return j[0]['lead_date_iso'] if j else None
+
+          def months_between(a, b):
+              y, m = int(a[:4]), int(a[5:7])
+              out = []
+              while (y, m) <= (int(b[:4]), int(b[5:7])):
+                  out.append('%04d-%02d' % (y, m))
+                  m += 1
+                  if m == 13:
+                      y, m = y + 1, 1
+              return out
+
+          def month_end(mk):
+              y, m = int(mk[:4]), int(mk[5:7])
+              nxt = date(y + (m == 12), 1 if m == 12 else m + 1, 1)
+              return (nxt - timedelta(days=1)).isoformat()
+
+          def read_month(mk):
+              since, until = mk + '-01', month_end(mk)
+              rows, cur = [], None
+              while True:
+                  q = '/rest/v1/' + TABLE + '?select=' + urllib.parse.quote(SELECT, safe=',_')
+                  q += '&lead_date_iso=gte.' + since + '&lead_date_iso=lte.' + until
+                  q += '&order=lead_date_iso.asc,row_key.asc&limit=10000'
+                  if cur:
+                      cd, ck = cur
+                      q += '&and=' + urllib.parse.quote('(or' + NONZERO + ',or(lead_date_iso.gt.' + cd + ',and(lead_date_iso.eq.' + cd + ',row_key.gt.' + ck + ')))')
+                  else:
+                      q += '&or=' + urllib.parse.quote(NONZERO)
+                  page = get_json(q)
+                  if not page:
+                      break
+                  rows.extend([[r.get(c) for c in COLS] + [r.get('lead_date_iso')] for r in page])
+                  cur = (page[-1]['lead_date_iso'], page[-1]['row_key'])
+                  if len(page) < 10000:
+                      break
+              return rows
+
+          try:
+              call('/storage/v1/bucket', 'POST', json.dumps({'id': BUCKET, 'name': BUCKET, 'public': False}).encode(),
+                   {'Content-Type': 'application/json'})
+              print('Created bucket', BUCKET)
+          except urllib.error.HTTPError as e:
+              print('Bucket exists or not created:', e.code)
+
+          try:
+              manifest = json.loads(call('/storage/v1/object/' + BUCKET + '/overall/manifest.json'))
+              if manifest.get('v') != 1:
+                  manifest = {'v': 1, 'months': {}}
+          except Exception:
+              manifest = {'v': 1, 'months': {}}
+
+          lo, hi = bound('asc'), bound('desc')
+          if not lo or not hi:
+              raise SystemExit('overall_bq_daily is empty; no snapshot written.')
+          every = months_between(lo, hi)
+          window_start = (datetime.now(timezone.utc) - timedelta(days=22)).strftime('%Y-%m-%d')
+          if ALL:
+              todo = every
+          else:
+              todo = [mk for mk in every if month_end(mk) >= window_start or mk not in manifest['months']]
+          print('Months to build:', todo)
+
+          for mk in todo:
+              rows = read_month(mk)
+              body = gzip.compress(json.dumps({'v': 1, 'month': mk, 'cols': COLS + ['lead_date_iso'], 'rows': rows},
+                                              separators=(',', ':')).encode('utf-8'), 9)
+              call('/storage/v1/object/' + BUCKET + '/overall/' + mk + '.json.gz', 'POST', body,
+                   {'Content-Type': 'application/gzip', 'x-upsert': 'true', 'cache-control': 'no-cache'}, timeout=300)
+              manifest['months'][mk] = {'rows': len(rows), 'bytes': len(body)}
+              print(mk, 'rows', len(rows), 'gzipped bytes', len(body))
+
+          manifest['months'] = {k: v for k, v in manifest['months'].items() if k in every}
+          manifest['synced_at'] = newest_synced_at()
+          manifest['built_at'] = datetime.now(timezone.utc).isoformat()
+          call('/storage/v1/object/' + BUCKET + '/overall/manifest.json', 'POST',
+               json.dumps(manifest).encode('utf-8'),
+               {'Content-Type': 'application/json', 'x-upsert': 'true', 'cache-control': 'no-cache'})
+          print('Manifest written; synced_at', manifest['synced_at'], '| months', len(manifest['months']))
+          PYEOF

@@ -4672,7 +4672,7 @@ function overallBqCacheSet(key, data) {
 // deeper. overall_bq_prewarm had the same problem from the opposite
 // direction: gated on 'overall' (the SHEET-based Overall page), a
 // different dashboardId than the one it actually serves.
-const OVERALL_BQ_READ_MODES = ['overall_bq_rows', 'overall_bq_agg_rows', 'overall_bq_bounds', 'overall_bq_synced_at', 'overall_bq_prewarm']
+const OVERALL_BQ_READ_MODES = ['overall_bq_rows', 'overall_bq_agg_rows', 'overall_bq_bounds', 'overall_bq_synced_at', 'overall_bq_prewarm', 'overall_bq_snapshot']
 
 async function handleBigQuery(req, res, me) {
   const auth = await import('../lib/auth.mjs')
@@ -4834,6 +4834,52 @@ async function handleBigQuery(req, res, me) {
   // OVERALL_BQ_READ_MODES is module-scope now (see its declaration above
   // handleBigQuery, next to the gate) -- includes 'overall_bq_prewarm' too,
   // which is harmless here since that mode already returned earlier above.
+  // 2026-12-12: signed links to the per-month snapshot files that overall-bq-sync.yml
+  // writes to Supabase Storage (quantum-cache/overall/<YYYY-MM>.json.gz). Links are given
+  // only when overall/manifest.json was built from the table as it stands right now (its
+  // synced_at equals the table's newest synced_at, read uncached) and lists every month
+  // asked for; otherwise { fresh: false } and the page reads the table live as before.
+  if (mode === 'overall_bq_snapshot') {
+    res.setHeader('Cache-Control', 'private, no-store')
+    const months = String((req.query || {}).months || '').split(',').filter(m => /^\d{4}-\d{2}$/.test(m))
+    if (!months.length || months.length > 24) return res.status(400).json({ error: 'months must be 1-24 YYYY-MM values' })
+    const base = process.env.SUPABASE_URL
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+    const H = { apikey: key, Authorization: 'Bearer ' + key }
+    try {
+      const { supabaseAdmin } = await import('../lib/auth.mjs')
+      const [tr, mr] = await Promise.all([
+        supabaseAdmin('overall_bq_daily?select=synced_at&order=synced_at.desc&limit=1', { signal: AbortSignal.timeout(10000) }),
+        fetch(base + '/storage/v1/object/quantum-cache/overall/manifest.json', { headers: H, signal: AbortSignal.timeout(10000) }),
+      ])
+      if (!tr.ok || !mr.ok) return res.status(200).json({ fresh: false, reason: 'read ' + tr.status + '/' + mr.status })
+      const t = await tr.json()
+      const manifest = await mr.json()
+      const tableSynced = t[0] && t[0].synced_at ? Date.parse(t[0].synced_at) : NaN
+      const fileSynced = manifest && manifest.synced_at ? Date.parse(manifest.synced_at) : NaN
+      if (!(tableSynced === fileSynced)) return res.status(200).json({ fresh: false, reason: 'stale' })
+      const have = (manifest && manifest.months) || {}
+      if (months.some(m => !have[m])) return res.status(200).json({ fresh: false, reason: 'missing month' })
+      const sr = await fetch(base + '/storage/v1/object/sign/quantum-cache', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, H),
+        body: JSON.stringify({ expiresIn: 300, paths: months.map(m => 'overall/' + m + '.json.gz') }),
+        signal: AbortSignal.timeout(10000),
+      })
+      if (!sr.ok) return res.status(200).json({ fresh: false, reason: 'sign ' + sr.status })
+      const signed = await sr.json()
+      const urls = {}
+      for (const x of (Array.isArray(signed) ? signed : [])) {
+        const m = /overall\/(\d{4}-\d{2})\.json\.gz/.exec(x.path || '')
+        const u = x.signedURL || x.signedUrl
+        if (m && u && !x.error) urls[m[1]] = base + '/storage/v1' + u
+      }
+      if (months.some(m => !urls[m])) return res.status(200).json({ fresh: false, reason: 'sign incomplete' })
+      return res.status(200).json({ fresh: true, syncedAt: manifest.synced_at, urls })
+    } catch (e) {
+      return res.status(200).json({ fresh: false, reason: 'error' })
+    }
+  }
   if (OVERALL_BQ_READ_MODES.includes(mode)) {
     const { supabaseAdmin } = await import('../lib/auth.mjs')
     const { since, until, sources } = req.query || {}
