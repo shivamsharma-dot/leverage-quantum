@@ -14,16 +14,13 @@ const AMBER  = '#F59E0B'
 const FONT   = "'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,sans-serif"
 
 /* ─── constants ───────────────────────────────────────────────── */
-const SB_URL  = 'https://tsyekthwthxszmsgqfej.supabase.co'
-const SB_KEY  = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRzeWVrdGh3dGh4c3ptc2dxZmVqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NjkzMDIsImV4cCI6MjA5NTM0NTMwMn0.bdM9h5c3PDu9hgggjBdbA-eb7kfF-79c6txOnCUxRhY'
 const TK_KEY  = 'lq_meta_token'
 const CV_KEY  = 'lq_ask_ai_convs'
-const SBH     = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json' }
 
 /* ─── supabase ────────────────────────────────────────────────── */
-async function sbGet(t, q='') { try { const r=await fetch(`${SB_URL}/rest/v1/${t}${q}`,{headers:SBH}); return r.ok?r.json():[] } catch { return [] } }
-async function sbPost(t,b) { try { const r=await fetch(`${SB_URL}/rest/v1/${t}`,{method:'POST',headers:{...SBH,Prefer:'return=representation'},body:JSON.stringify(b)}); return r.ok?r.json():null } catch { return null } }
-async function sbDel(t,q) { try { await fetch(`${SB_URL}/rest/v1/${t}${q}`,{method:'DELETE',headers:SBH}) } catch {} }
+// Chat history and memories go through /api/ask-ai (action 'history'); the
+// tables are no longer readable or writable with the public key.
+async function hist(op, body={}) { try { const r=await fetch('/api/ask-ai',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'history',op,...body})}); return r.ok?r.json():null } catch { return null } }
 
 async function fetchMetaToken() {
   try {
@@ -283,8 +280,8 @@ export default function AskAI() {
 
   // Load conversations from Supabase on mount and merge
   useEffect(()=>{
-    sbGet('ask_ai_conversations',`?order=updated_at.desc&limit=500`)
-      .then(d=>{
+    hist('list_convs')
+      .then(j=>{ const d=j&&j.rows
         if(!Array.isArray(d)||!d.length) return
         setConvs(prev=>{
           const ids = new Set(prev.map(c=>c.id))
@@ -294,8 +291,8 @@ export default function AskAI() {
           // Also load messages from SB for convs missing in localStorage
           d.forEach(async c=>{
             if(!localStorage.getItem(`ch_${c.id}`)){
-              const msgs = await sbGet('ask_ai_messages',`?conv_id=eq.${c.id}&order=updated_at.desc&limit=1`)
-              if(msgs?.[0]?.messages){ try{localStorage.setItem(`ch_${c.id}`,msgs[0].messages)}catch{} }
+              const mj = await hist('get_messages',{id:c.id})
+              if(mj?.messages){ try{localStorage.setItem(`ch_${c.id}`,mj.messages)}catch{} }
             }
           })
           return merged.slice(0,500)
@@ -413,8 +410,8 @@ export default function AskAI() {
   // load memories
   useEffect(()=>{
     setMemLoading(true)
-    sbGet('ask_ai_memories',`?user_id=eq.${uid}&order=created_at.desc&limit=50`)
-      .then(d=>{setMemories(Array.isArray(d)?d:[]);setMemLoading(false)})
+    hist('list_memories')
+      .then(j=>{setMemories(Array.isArray(j?.rows)?j.rows:[]);setMemLoading(false)})
       .catch(()=>setMemLoading(false))
   },[uid])
 
@@ -450,17 +447,9 @@ export default function AskAI() {
     setConvs(cs=>cs.map(c=>c.id===id?{...c,updated_at:now,message_count:msgs.length,title}:c))
     // Persist to Supabase. UPSERT the conversation row so it always exists in the
     // list (conversations started by typing never POST a row otherwise → history vanished).
-    try {
-      // Replace the single messages row for this conversation (delete old, insert fresh)
-      await sbDel('ask_ai_messages', `?conv_id=eq.${id}`)
-      await sbPost('ask_ai_messages', { conv_id:id, user_id:uid, messages:JSON.stringify(msgs.slice(-400)), updated_at:now })
-      // Upsert conversation row (insert or merge on primary key id)
-      await fetch(`${SB_URL}/rest/v1/ask_ai_conversations`, {
-        method:'POST',
-        headers:{...SBH, Prefer:'resolution=merge-duplicates,return=minimal'},
-        body:JSON.stringify({ id, user_id:uid, title, message_count:msgs.length, updated_at:now })
-      })
-    } catch(e){ console.warn('SB save failed',e) }
+    // The server replaces the messages row and upserts the conversation row.
+    const ok = await hist('save',{ id, title, messages: msgs.slice(-400) })
+    if(!ok) console.warn('Chat save failed')
   },[uid])
 
   const newConv = useCallback(async()=>{
@@ -470,7 +459,7 @@ export default function AskAI() {
     setConvs(cs=>[conv,...cs])
     setActiveId(id); setMessages([]); setShowWelcomeAnim(true); setRail('history')
     // Create in Supabase
-    try { await sbPost('ask_ai_conversations',{...conv,user_id:uid}) } catch(e){ console.warn('SB conv create failed',e) }
+    if(!(await hist('create_conv',{id}))) console.warn('Chat create failed')
   },[uid])
 
   const selectConv = useCallback(async c=>{
@@ -479,9 +468,9 @@ export default function AskAI() {
     // Show cached instantly, then refresh from Supabase (authoritative - survives localStorage clears / other devices)
     try{ setMessages(JSON.parse(localStorage.getItem(`ch_${c.id}`)||'[]')) }catch{ setMessages([]) }
     try {
-      const rows = await sbGet('ask_ai_messages',`?conv_id=eq.${c.id}&order=updated_at.desc&limit=1`)
-      if(rows?.[0]?.messages){
-        const msgs = typeof rows[0].messages==='string' ? JSON.parse(rows[0].messages) : rows[0].messages
+      const mj = await hist('get_messages',{id:c.id})
+      if(mj?.messages){
+        const msgs = typeof mj.messages==='string' ? JSON.parse(mj.messages) : mj.messages
         if(Array.isArray(msgs) && msgs.length){
           setMessages(msgs)
           try{ localStorage.setItem(`ch_${c.id}`, JSON.stringify(msgs)) }catch{}
@@ -493,22 +482,14 @@ export default function AskAI() {
   const deleteConv = useCallback(async id=>{
     setConvs(cs=>cs.filter(c=>c.id!==id)); localStorage.removeItem(`ch_${id}`)
     if(activeId===id){setActiveId(null);setMessages([])}
-    try {
-      await sbDel('ask_ai_messages',`?conv_id=eq.${id}`)
-      await sbDel('ask_ai_conversations',`?id=eq.${id}`)
-    } catch(e){ console.warn('SB delete failed',e) }
+    if(!(await hist('delete_conv',{id}))) console.warn('Chat delete failed')
   },[activeId, uid])
 
   /* pin / unpin - persists to ask_ai_conversations.pinned */
   const togglePin = useCallback(async (id, current)=>{
     const next=!current
     setConvs(cs=>cs.map(c=>c.id===id?{...c,pinned:next}:c))
-    try {
-      await fetch(`${SB_URL}/rest/v1/ask_ai_conversations?id=eq.${id}`,{
-        method:'PATCH', headers:{...SBH,Prefer:'return=minimal'},
-        body:JSON.stringify({pinned:next})
-      })
-    } catch(e){ console.warn('pin failed',e) }
+    if(!(await hist('update_conv',{id,pinned:next}))) console.warn('pin failed')
   },[])
 
   /* rename - persists title to ask_ai_conversations */
@@ -518,12 +499,7 @@ export default function AskAI() {
     setEditingId(null)
     if(!id||!t) return
     setConvs(cs=>cs.map(c=>c.id===id?{...c,title:t}:c))
-    try {
-      await fetch(`${SB_URL}/rest/v1/ask_ai_conversations?id=eq.${id}`,{
-        method:'PATCH', headers:{...SBH,Prefer:'return=minimal'},
-        body:JSON.stringify({title:t,updated_at:new Date().toISOString()})
-      })
-    } catch(e){ console.warn('rename failed',e) }
+    if(!(await hist('update_conv',{id,title:t}))) console.warn('rename failed')
   },[editingId, editTitle])
 
   // manual memories + the auto-synthesized project memory, merged into one list for the system prompt
@@ -665,10 +641,10 @@ export default function AskAI() {
   const addMem = async()=>{
     if(!newMem.trim()||savingMem) return; setSavingMem(true)
     const row={user_id:uid,content:newMem.trim(),created_at:new Date().toISOString()}
-    const r=await sbPost('ask_ai_memories',row)
+    const j=await hist('add_memory',{content:row.content}); const r=j&&j.rows
     setMemories(m=>[...(Array.isArray(r)&&r.length?r:[row]),...m]); setNewMem(''); setSavingMem(false)
   }
-  const delMem=async id=>{ setMemories(m=>m.filter(x=>x.id!==id)); if(id)await sbDel('ask_ai_memories',`?id=eq.${id}`) }
+  const delMem=async id=>{ setMemories(m=>m.filter(x=>x.id!==id)); if(id)await hist('delete_memory',{id}) }
 
   /* people who have conversations (for the filter dropdown) */
   const people=useMemo(()=>{

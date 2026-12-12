@@ -1656,6 +1656,87 @@ async function handleAgentRun(req, res, me) {
 }
 
 // -- handler -------------------------------------------------------------------
+// Ask AI chat history and memories. The page used to read and write these three
+// tables in the browser with the public anon key, so anyone could read or edit
+// every chat; they are now locked to the service key and go through here.
+// Conversations stay shared team-wide (as before) for anyone with Ask AI access;
+// memories are only ever read, added or deleted for the signed-in user.
+const HIST_ID = /^[A-Za-z0-9_-]{1,80}$/
+async function histSb(path, init = {}) {
+  const r = await fetch(`${SB_URL}/rest/v1/${path}`, {
+    ...init,
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...(init.headers || {}) },
+  })
+  if (!r.ok) throw new Error(`history ${r.status}: ${(await r.text()).slice(0, 200)}`)
+  const t = await r.text()
+  return t ? JSON.parse(t) : null
+}
+async function handleHistory(req, res, me) {
+  if (!SB_KEY) return res.status(500).json({ error: 'Service key missing' })
+  const b = req.body || {}
+  const op = String(b.op || '')
+  const uid = me.email
+  const id = b.id == null ? '' : String(b.id)
+  const needId = () => { if (!HIST_ID.test(id)) throw Object.assign(new Error('Bad id'), { status: 400 }) }
+  const now = new Date().toISOString()
+  try {
+    if (op === 'list_convs') {
+      return res.status(200).json({ rows: await histSb('ask_ai_conversations?order=updated_at.desc&limit=500') })
+    }
+    if (op === 'get_messages') {
+      needId()
+      const rows = await histSb(`ask_ai_messages?conv_id=eq.${encodeURIComponent(id)}&select=messages,updated_at&order=updated_at.desc&limit=1`)
+      return res.status(200).json({ messages: rows && rows[0] ? rows[0].messages : null })
+    }
+    if (op === 'save') {
+      needId()
+      const msgs = Array.isArray(b.messages) ? b.messages.slice(-400) : []
+      const title = String(b.title || 'New conversation').slice(0, 200)
+      await histSb(`ask_ai_messages?conv_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' })
+      await histSb('ask_ai_messages', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ conv_id: id, user_id: uid, messages: JSON.stringify(msgs), updated_at: now }) })
+      await histSb('ask_ai_conversations', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ id, user_id: uid, title, message_count: msgs.length, updated_at: now }) })
+      return res.status(200).json({ ok: true })
+    }
+    if (op === 'create_conv') {
+      needId()
+      await histSb('ask_ai_conversations', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ id, user_id: uid, title: 'New conversation', message_count: 0, created_at: now, updated_at: now }) })
+      return res.status(200).json({ ok: true })
+    }
+    if (op === 'update_conv') {
+      needId()
+      const patch = {}
+      if (typeof b.pinned === 'boolean') patch.pinned = b.pinned
+      if (typeof b.title === 'string' && b.title.trim()) { patch.title = b.title.trim().slice(0, 200); patch.updated_at = now }
+      if (!Object.keys(patch).length) return res.status(400).json({ error: 'Nothing to update' })
+      await histSb(`ask_ai_conversations?id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(patch) })
+      return res.status(200).json({ ok: true })
+    }
+    if (op === 'delete_conv') {
+      needId()
+      await histSb(`ask_ai_messages?conv_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' })
+      await histSb(`ask_ai_conversations?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' })
+      return res.status(200).json({ ok: true })
+    }
+    if (op === 'list_memories') {
+      return res.status(200).json({ rows: await histSb(`ask_ai_memories?user_id=eq.${encodeURIComponent(uid)}&order=created_at.desc&limit=50`) })
+    }
+    if (op === 'add_memory') {
+      const content = String(b.content || '').trim().slice(0, 2000)
+      if (!content) return res.status(400).json({ error: 'Empty memory' })
+      const rows = await histSb('ask_ai_memories', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ user_id: uid, content, created_at: now }) })
+      return res.status(200).json({ rows })
+    }
+    if (op === 'delete_memory') {
+      needId()
+      await histSb(`ask_ai_memories?id=eq.${encodeURIComponent(id)}&user_id=eq.${encodeURIComponent(uid)}`, { method: 'DELETE' })
+      return res.status(200).json({ ok: true })
+    }
+    return res.status(400).json({ error: 'Unknown op' })
+  } catch (e) {
+    return res.status(e.status || 502).json({ error: e.message })
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method === 'OPTIONS') {
     res.setHeader('Access-Control-Allow-Origin', '*')
@@ -1720,6 +1801,10 @@ export default async function handler(req, res) {
 
   if (req.body && req.body.action === 'regenerate_memory') {
     return handleRegenerateMemory(res, me)
+  }
+
+  if (req.body && req.body.action === 'history') {
+    return handleHistory(req, res, me)
   }
 
   const { messages=[], history=[], metaToken: clientToken='', memories=[], platformScope='all', convId=null } = req.body||{}
