@@ -89,7 +89,7 @@ jobs:
               any_sent = True
               body = json.dumps(BODIES[report_type]).encode()
               req = urllib.request.Request(
-                  'https://quantum.leverageedu.com/api/send-report',
+                  'https://leverage-quantum-leverage-quantum.vercel.app/api/send-report',
                   data=body, method='POST',
                   headers={'Content-Type': 'application/json', 'x-cron-secret': CRON_SECRET},
               )

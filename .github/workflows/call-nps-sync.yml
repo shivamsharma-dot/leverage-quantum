@@ -38,7 +38,7 @@ jobs:
           SINCE: ${{ github.event.inputs.since }}
           UNTIL: ${{ github.event.inputs.until }}
         run: |
-          URL="https://quantum.leverageedu.com/api/crm-leads?source=bigquery&mode=call_nps_sync"
+          URL="https://leverage-quantum-leverage-quantum.vercel.app/api/crm-leads?source=bigquery&mode=call_nps_sync"
           if [ -n "$SINCE" ]; then URL="$URL&since=$SINCE"; fi
           if [ -n "$UNTIL" ]; then URL="$URL&until=$UNTIL"; fi
           BODY=$(curl -s -w "\n%{http_code}" -X GET "$URL" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}")

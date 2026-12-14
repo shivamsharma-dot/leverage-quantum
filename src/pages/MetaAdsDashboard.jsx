@@ -290,7 +290,7 @@ body { margin:0; font-family:'Plus Jakarta Sans','Inter',-apple-system,sans-seri
   </div>
   ${truncNote}
   <div class="grid">${cards}</div>
-  <div class="rep-foot">Exported from <b style="color:#1F3C84;">Leverage Quantum</b> &middot; quantum.leverageedu.com &middot; Ad names link to the live creative on Meta</div>
+  <div class="rep-foot">Exported from <b style="color:#1F3C84;">Leverage Quantum</b> &middot; leverage-quantum-leverage-quantum.vercel.app &middot; Ad names link to the live creative on Meta</div>
 </div>
 </body></html>`
 }

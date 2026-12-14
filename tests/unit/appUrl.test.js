@@ -16,3 +16,11 @@ describe('app address after the domain move', () => {
     expect(html).not.toContain('quantum.leverageedu.com')
   })
 })
+
+describe('nothing still calls the old domain', () => {
+  it('no workflow, server or page file uses quantum.leverageedu.com', async () => {
+    const { execSync } = await import('node:child_process')
+    const out = execSync("grep -rln 'quantum\\.leverageedu\\.com' .github/workflows api lib src || true", { encoding: 'utf8' }).trim()
+    expect(out).toBe('')
+  })
+})

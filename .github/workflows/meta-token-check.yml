@@ -17,6 +17,6 @@ jobs:
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
-          out=$(curl -sS --max-time 60 -H "Authorization: Bearer $CRON_SECRET" "https://quantum.leverageedu.com/api/meta-token?action=check")
+          out=$(curl -sS --max-time 60 -H "Authorization: Bearer $CRON_SECRET" "https://leverage-quantum-leverage-quantum.vercel.app/api/meta-token?action=check")
           echo "$out"
           echo "$out" | grep -q '"ok":true' || { echo "::warning::Meta token needs attention (an email was sent)"; }

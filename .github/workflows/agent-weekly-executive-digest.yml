@@ -13,7 +13,7 @@ jobs:
     steps:
       - name: Run the Weekly Executive Digest Agent
         run: |
-          BODY=$(curl -s -w "\n%{http_code}" -X POST "https://quantum.leverageedu.com/api/ask-ai" \
+          BODY=$(curl -s -w "\n%{http_code}" -X POST "https://leverage-quantum-leverage-quantum.vercel.app/api/ask-ai" \
             -H "Content-Type: application/json" \
             -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
             -d '{"mode":"agent_run","agent_id":"weekly_executive_digest","triggered_by":"cron"}')

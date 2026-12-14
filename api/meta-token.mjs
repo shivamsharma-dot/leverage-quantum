@@ -1,4 +1,5 @@
 import { getSessionUser, canAccessDashboard, supabaseAdmin } from '../lib/auth.mjs'
+import { APP_URL } from '../shared/appUrl.mjs'
 
 // Server-side proxy for the shared Meta Ads access token (meta_tokens table).
 // Replaces direct client-side Supabase reads/writes to this table - the anon
@@ -127,7 +128,7 @@ async function dailyCheck(res) {
   const valid = await tokenIsValid(row.token)
   if (!valid) {
     await sendAlertEmail('Quantum: Meta token has expired - reconnect needed',
-      'The shared Meta access token is no longer valid, so Meta Ads, Ask AI (Meta) and the Meta parts of the reports are failing.\n\nFix (1 minute): open https://quantum.leverageedu.com/dashboard/meta-ads and click "Continue with Meta".')
+      'The shared Meta access token is no longer valid, so Meta Ads, Ask AI (Meta) and the Meta parts of the reports are failing.\n\nFix (1 minute): open ' + APP_URL + '/dashboard/meta-ads and click "Continue with Meta".')
     return res.status(200).json({ ok: false, status: 'expired', ageDays: Math.floor(age) })
   }
   // Renew when Meta says it has under 40 days left (or our clock says 30+ days
@@ -142,7 +143,7 @@ async function dailyCheck(res) {
     }
     if (daysLeft === null || daysLeft < 20) {
       await sendAlertEmail('Quantum: Meta token could not be renewed automatically',
-        'The Meta token has about ' + (daysLeft === null ? '?' : daysLeft) + ' days left and automatic renewal failed (' + (out.reason || 'no extension from Meta') + ').\nPlease open https://quantum.leverageedu.com/dashboard/meta-ads and click "Continue with Meta" before it expires.')
+        'The Meta token has about ' + (daysLeft === null ? '?' : daysLeft) + ' days left and automatic renewal failed (' + (out.reason || 'no extension from Meta') + ').\nPlease open ' + APP_URL + '/dashboard/meta-ads and click "Continue with Meta" before it expires.')
       return res.status(200).json({ ok: false, status: 'renew_failed', reason: out.reason, daysLeft })
     }
   }

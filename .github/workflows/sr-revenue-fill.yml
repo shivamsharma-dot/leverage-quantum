@@ -22,7 +22,7 @@ jobs:
     steps:
       - name: Fill SR Revenue
         run: |
-          BODY=$(curl -s -w "\n%{http_code}" -X GET "https://quantum.leverageedu.com/api/crm-leads?source=bigquery&mode=sr_revenue_fill" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}")
+          BODY=$(curl -s -w "\n%{http_code}" -X GET "https://leverage-quantum-leverage-quantum.vercel.app/api/crm-leads?source=bigquery&mode=sr_revenue_fill" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}")
           STATUS=$(echo "$BODY" | tail -n1)
           JSON=$(echo "$BODY" | sed '$d')
           echo "HTTP Status: $STATUS"

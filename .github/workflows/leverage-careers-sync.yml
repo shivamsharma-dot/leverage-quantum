@@ -52,7 +52,7 @@ jobs:
           # silently stays on old data. Retry a few times, a few minutes apart,
           # and fail the run if it never gets rows.
           for ATTEMPT in 1 2 3 4; do
-            BODY=$(curl -s -m 120 -w "\n%{http_code}" -X GET "https://quantum.leverageedu.com/api/crm-leads?source=bigquery&mode=careers_sync" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}")
+            BODY=$(curl -s -m 120 -w "\n%{http_code}" -X GET "https://leverage-quantum-leverage-quantum.vercel.app/api/crm-leads?source=bigquery&mode=careers_sync" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}")
             STATUS=$(echo "$BODY" | tail -n1)
             JSON=$(echo "$BODY" | sed '$d')
             echo "Attempt $ATTEMPT HTTP Status: $STATUS"
