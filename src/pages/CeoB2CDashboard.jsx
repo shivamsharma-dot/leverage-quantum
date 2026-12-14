@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { APP_URL } from '../../shared/appUrl.mjs'
 import { ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, Legend, CartesianGrid, ResponsiveContainer } from 'recharts'
 import Sidebar from '../components/Sidebar'
 import Dropdown from '../components/Dropdown'
@@ -912,7 +913,7 @@ export default function CeoB2CDashboard({ statement = 'pnl' }) {
           id: 'src_sheet', title: 'Daily P&L tab', status: 'complete',
           details: rows.length + ' completed day(s) read for ' + (activeWindow ? windowLabel : String(month || '').replace('-', ' ') + ', up to ' + d1) + '. The current day is never included.',
           output: 'Revenue ' + inr(mtd.rev) + ' \u00b7 cost ' + inr(mtd.cost) + ' \u00b7 net ' + inr(mtd.net),
-          url: 'https://quantum.leverageedu.com/dashboard/ceo-b2c-pnl', label: 'Daily P&L',
+          url: APP_URL + '/dashboard/ceo-b2c-pnl', label: 'Daily P&L',
         },
         {
           id: 'src_prev', title: 'Like-for-like comparison', status: hasPrev ? 'complete' : 'error',

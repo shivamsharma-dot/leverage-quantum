@@ -23,7 +23,7 @@ jobs:
     steps:
       - name: Post the EBITDA report
         run: |
-          BODY=$(curl -s -w "\n%{http_code}" -X POST "https://quantum.leverageedu.com/api/send-report" -H "Content-Type: application/json" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" -d '{"type":"ebitda_manager_report"}')
+          BODY=$(curl -s -w "\n%{http_code}" -X POST "https://leverage-quantum-leverage-quantum.vercel.app/api/send-report" -H "Content-Type: application/json" -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" -d '{"type":"ebitda_manager_report"}')
           STATUS=$(echo "$BODY" | tail -n1)
           JSON=$(echo "$BODY" | sed '$d')
           echo "HTTP Status: $STATUS"

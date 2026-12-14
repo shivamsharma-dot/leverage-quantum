@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { OAuth2Client } from 'google-auth-library'
 import { limited, clientIp } from '../lib/rateLimit.mjs'
+import { APP_URL } from '../shared/appUrl.mjs'
 import { ALLOWED_DOMAIN, signSession, sessionCookie, clearCookie, getSessionUser, supabaseAdmin, SUPERADMINS } from '../lib/auth.mjs'
 
 // Consolidates the former api/auth/google.mjs, api/auth/logout.mjs, api/auth/me.mjs
@@ -306,7 +307,7 @@ export default async function handler(req, res) {
 
       const RESEND_KEY = process.env.RESEND_API_KEY
       if (RESEND_KEY) {
-        const link = `https://quantum.leverageedu.com/login?token=${rawToken}`
+        const link = `${APP_URL}/login?token=${rawToken}`
         await fetch('https://api.resend.com/emails', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${RESEND_KEY}` },
