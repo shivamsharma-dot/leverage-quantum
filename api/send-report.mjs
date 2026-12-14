@@ -3394,8 +3394,9 @@ async function handleEbitdaManagerView(req, res) {
       const nfSm = new Map()
       if (smLast) smLast.parsed.rows.forEach(r => nfSm.set(r.name, { rev: r.rev, cost: r.cost }))
       const sm2 = extractSeniorManagers(combinedGrid, 'Combined')
+      const leftByMonth = loaded.map(l => { const s = extractSeniorManagers(combinedGrid, l.label); const r = s && s.parsed.rows.find(x => /^left the company$/i.test(String(x.name).trim())); return { label: l.label, row: r || null } })
       reportNov = buildEbitdaReport(onlineOfflineParsed(parseEbitdaView(combinedGrid)), {
-        dateLabel, proRata, seniorManagers: sm2 && sm2.parsed, breakEven: { team: beTeam, sm: beSm }, novFigures: { team: nfTeam, sm: nfSm }, headerTitle, noteText,
+        dateLabel, proRata, seniorManagers: sm2 && sm2.parsed, leftByMonth, breakEven: { team: beTeam, sm: beSm }, novFigures: { team: nfTeam, sm: nfSm }, headerTitle, noteText,
       })
       sheetOut = onlineOfflineSections(extractEbitdaViewSections(combinedGrid))
       // The latest month's own tables (same rows), so the page can show each month's revenue / cost / EBITDA beside the
