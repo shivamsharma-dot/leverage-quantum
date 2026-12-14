@@ -150,6 +150,12 @@ export default async function handler(req, res) {
       )
       const rows = await r.json()
       if (Array.isArray(rows) && rows.length && rows[0].role) freshRole = rows[0].role
+      // Removed from allowed_users (2026-12-14): end the session now instead of
+      // letting the cookie run its 8 hours. Superadmins never depend on the row.
+      else if (Array.isArray(rows) && rows.length === 0 && !SUPERADMINS.includes(String(user.email).toLowerCase())) {
+        res.setHeader('Set-Cookie', clearCookie())
+        return res.status(401).json({ user: null })
+      }
     } catch {
       // DB unreachable -- fall back to the cookie's existing role rather than
       // breaking an already-logged-in user's session.
