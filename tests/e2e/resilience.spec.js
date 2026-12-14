@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { fakeApi } from './fixtures.js'
+import { fakeApi, waitForAppsCopy, reloadKeepingStorage } from './fixtures.js'
 
 const totalCard = page => page.locator('div', { has: page.getByText('Total Applications', { exact: true }) })
   .filter({ hasText: /Total Applications\s*[\d,]+/ }).last()
@@ -59,17 +59,14 @@ test('slow connection: first load shows a progress bar, then the data', async ({
 })
 
 test('keyboard only: reach Retry on a failed refresh', async ({ page }) => {
+  test.slow()
   await fakeApi(page, { perPart: 2 })
   await page.goto('/dashboard/apps')
   await expect(totalCard(page)).toContainText('16', { timeout: 20000 })
-  await page.waitForFunction(() => new Promise(res => {
-    const r = indexedDB.open('lq_idb_cache')
-    r.onsuccess = () => { const g = r.result.transaction('entries').objectStore('entries').get('apps_feed_copy_v2'); g.onsuccess = () => res(!!g.result) }
-    r.onerror = () => res(false)
-  }), null, { timeout: 15000 })
+  await waitForAppsCopy(page)
   await page.unroute('**/*')
   await fakeApi(page, { version: '2026-12-13T04:00:00.000000+00:00', perPart: 2, partStatus: 409, sbStatus: 503 })
-  await page.reload()
+  await reloadKeepingStorage(page)
   await expect(page.getByRole('alert')).toContainText(/couldn.t refresh/i, { timeout: 20000 })
   expect(await tabTo(page, /^retry$/i, 120)).toBe(true)
 })

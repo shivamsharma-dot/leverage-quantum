@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { fakeApi, appsRow } from './fixtures.js'
+import { fakeApi, appsRow, waitForAppsCopy, reloadKeepingStorage } from './fixtures.js'
 
 // The KPI card whose label is exactly "Total Applications" (label and value are siblings).
 const totalCard = page => page.locator('div', { has: page.getByText('Total Applications', { exact: true }) })
@@ -51,22 +51,17 @@ test('a real 401 still goes to the sign-in page', async ({ page }) => {
   await expect(page).toHaveURL(/\/login/, { timeout: 15000 })
 })
 
-const copySaved = page => page.waitForFunction(() => new Promise(res => {
-  const r = indexedDB.open('lq_idb_cache')
-  r.onsuccess = () => { const g = r.result.transaction('entries').objectStore('entries').get('apps_feed_copy_v2'); g.onsuccess = () => res(!!g.result) }
-  r.onerror = () => res(false)
-}), null, { timeout: 15000 })
-
 test('a reload paints the browser copy, and a failed refresh offers Retry', async ({ page }) => {
+  test.slow() // several waits in a row; on a busy machine the default 45 s is not enough
   await fakeApi(page, { perPart: 2 })
   await page.goto('/dashboard/apps')
   await expect(totalCard(page)).toContainText('16', { timeout: 20000 })
-  await copySaved(page)
+  await waitForAppsCopy(page)
   // Newer data on the server, but nothing can be downloaded right now.
   let broken = true
   await page.unroute('**/*')
   await fakeApi(page, { version: '2026-12-13T04:00:00.000000+00:00', perPart: 3, partStatus: () => (broken ? 409 : 200), sbStatus: () => (broken ? 503 : 200) })
-  await page.reload()
+  await reloadKeepingStorage(page)
   await expect(totalCard(page)).toContainText('16', { timeout: 20000 })
   const alert = page.getByRole('alert')
   await expect(alert).toContainText(/couldn.t refresh/i, { timeout: 20000 })
@@ -77,13 +72,14 @@ test('a reload paints the browser copy, and a failed refresh offers Retry', asyn
 })
 
 test('an empty refresh never replaces a good copy', async ({ page }) => {
+  test.slow() // several waits in a row; on a busy machine the default 45 s is not enough
   await fakeApi(page, { perPart: 2 })
   await page.goto('/dashboard/apps')
   await expect(totalCard(page)).toContainText('16', { timeout: 20000 })
-  await copySaved(page)
+  await waitForAppsCopy(page)
   await page.unroute('**/*')
   await fakeApi(page, { version: '2026-12-13T04:00:00.000000+00:00', snapshot: 'stale', sbRows: [], syncedAt: '2026-12-13T04:01:59+00:00' })
-  await page.reload()
+  await reloadKeepingStorage(page)
   await expect(page.getByRole('alert')).toContainText(/couldn.t refresh/i, { timeout: 20000 })
   await expect(totalCard(page)).toContainText('16')
 })

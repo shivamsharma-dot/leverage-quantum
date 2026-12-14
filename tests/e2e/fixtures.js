@@ -80,3 +80,33 @@ export async function fakeApi(page, opts = {}) {
   })
   return calls
 }
+
+// Waits until the Apps page has saved its browser copy (IndexedDB key apps_feed_copy_v2).
+export const waitForAppsCopy = page => page.waitForFunction(() => new Promise(res => {
+  const r = indexedDB.open('lq_idb_cache')
+  r.onsuccess = () => {
+    const db = r.result
+    const g = db.transaction('entries').objectStore('entries').get('apps_feed_copy_v2')
+    g.onsuccess = () => { db.close(); res(!!g.result) }
+    g.onerror = () => { db.close(); res(false) }
+  }
+  r.onerror = () => res(false)
+}), null, { timeout: 15000 })
+
+// Reloads the page without losing its IndexedDB data.
+// Playwright's test browser keeps storage in memory only. During a reload every connection to the
+// database closes for a moment, and Chrome sometimes throws the in-memory store away in that gap,
+// so the reloaded page found no copy (the CI failure of 14 Dec 2026: "Total Applications 0").
+// A real browser keeps it on disk, so users are not affected. A second tab on the same site holds
+// a connection open across the reload, the way any other open Quantum tab would.
+export async function reloadKeepingStorage(page) {
+  const holder = await page.context().newPage()
+  await holder.goto('/manifest.json')
+  await holder.evaluate(() => new Promise((res, rej) => {
+    const r = indexedDB.open('lq_idb_cache')
+    r.onsuccess = () => { window.__heldDb = r.result; res() }
+    r.onerror = () => rej(r.error)
+  }))
+  await page.reload()
+  return holder
+}
