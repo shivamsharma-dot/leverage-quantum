@@ -523,3 +523,12 @@ with urllib.request.urlopen(req2) as r:
 
 ---
 
+
+## 2026-12-21 -- B2C P&L: SR revenue counts only FY26-27 intakes (sheet query only, no app change)
+
+Shubham Bansal's call: SR revenue in the B2C P&L counts only intakes up to 31 Mar 2027; deposits for intakes from 1 Apr 2027 onward (next financial year) are left out. Standing rule until changed. Done only in Finance's B2C workbook: the Connected Sheets query behind PM!N:U (data source `1688028373`, "sr_revenue.c") now has `AND DATE(intake_date) < '2027-04-01'` (was only `> '2026-03-31'`). Edited through the sheet UI (the Sheets connector gets "Permission denied" on this workbook). No Quantum code changed; the page, Slack report and Daily Report trigger all read the Daily P&L tab, which reads PM.
+- Removed 14 deposits (₹36.75 L): Apr'27 2, May'27 4, Sep'27 8 (all filed by the data team as "Sep'2027"). Daily P&L SR from 1 Oct: Oct 97 to 96, Nov 97 to 92, Dec (1-19) 52 to 47. H1 (typed 30 Sep lump) unchanged.
+- Feb and Mar 2027 intakes are kept (filed as "Jan'2027").
+- Manager EBITDA is NOT changed: its SR Deposits query counts every intake by deposit date, so its SR can be higher than the P&L's. The EBITDA GSheet chat was told.
+- Re-sent the 18 Dec report (review copy, Approve + PIN) to #b2c-leverage-core on 21 Dec (P&L ts 1797834626.361139) with a thread note tagging Shubham Bansal and Manish Singh. Vs the 19 Dec post: SR MTD 1.31 to 1.21 Cr, H2 6.41 to 6.14 Cr, YTD 27.41 to 27.14 Cr; Cash Flow identical.
+- Not yet done: the change-log line in the B2C workbook's Process!A2.
