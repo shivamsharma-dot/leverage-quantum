@@ -531,4 +531,4 @@ Shubham Bansal's call: SR revenue in the B2C P&L counts only intakes up to 31 Ma
 - Feb and Mar 2027 intakes are kept (filed as "Jan'2027").
 - Manager EBITDA is NOT changed: its SR Deposits query counts every intake by deposit date, so its SR can be higher than the P&L's. The EBITDA GSheet chat was told.
 - Re-sent the 18 Dec report (review copy, Approve + PIN) to #b2c-leverage-core on 21 Dec (P&L ts 1797834626.361139) with a thread note tagging Shubham Bansal and Manish Singh. Vs the 19 Dec post: SR MTD 1.31 to 1.21 Cr, H2 6.41 to 6.14 Cr, YTD 27.41 to 27.14 Cr; Cash Flow identical.
-- Not yet done: the change-log line in the B2C workbook's Process!A2.
+- Change-log line added to the B2C workbook's Process!A2 (newest first).
