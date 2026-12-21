@@ -2254,13 +2254,15 @@ async function tryB2CDirectPost({ data, cfg, built, throughDate, dailyVersionId,
     return { checks, problems: checks.ok ? ['The destination channel is not available.'] : checks.problems }
   }
   for (const job of built) {
-    for (const m of job.messages) await slackPostReportMessage(realHook.token, realHook.channel, m)
+    let parentTs = null
+    for (const m of job.messages) { const t = await slackPostReportMessage(realHook.token, realHook.channel, m); if (!parentTs) parentTs = t }
     if (job.image) {
       try {
         const files = [await slackUploadFile(realHook.token, {
           filename: job.image.filename + '.png', buffer: Buffer.from(job.image.pngBase64, 'base64'), title: 'Cash Flow statement',
         })]
-        await slackCompleteUpload(realHook.token, { files, channel: realHook.channel, initialComment: ':bar_chart: *B2C Student Mobility - Cash Flow*' })
+        // 21 Dec 2026: the picture goes in the Cash Flow table's thread (was its own top-level message).
+        await slackCompleteUpload(realHook.token, { files, channel: realHook.channel, threadTs: parentTs || undefined })
       } catch (e) { console.error('[b2c daily report] cashflow image upload (direct) failed', e.message) }
     }
   }
@@ -2962,7 +2964,8 @@ async function handleSlackViewSubmission(payload) {
     const after = async () => {
       try {
         if (hook.mode === 'bot' && hook.channel) {
-          for (const m of (row.messages || [])) await slackPostReportMessage(token, hook.channel, m)
+          let parentTs = null
+          for (const m of (row.messages || [])) { const t = await slackPostReportMessage(token, hook.channel, m); if (!parentTs) parentTs = t }
           // Frozen at pending-creation time (see savePendingB2CReport) --
           // posted as its own top-level message, same as the on-page manual
           // 'sheet image' send, since the image IS the report rather than an
@@ -2977,9 +2980,8 @@ async function handleSlackViewSubmission(payload) {
                 filename: (row.image_filename || 'ceo-b2c-cashflow') + '.csv',
                 buffer: Buffer.from(row.image_csv, 'utf8'), title: 'Cash Flow statement (CSV)',
               }))
-              await slackCompleteUpload(token, {
-                files, channel: hook.channel, initialComment: ':bar_chart: *B2C Student Mobility - Cash Flow*',
-              })
+              // 21 Dec 2026: in the Cash Flow table's thread, same as the review copy (was its own top-level message).
+              await slackCompleteUpload(token, { files, channel: hook.channel, threadTs: parentTs || undefined })
             } catch (e) { console.error('[b2c approve] cashflow image upload (real channel) failed', e.message) }
           }
         }
