@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { b2cFixedRestOfMonth } from '../../shared/b2cFixedCost.mjs'
 import { APP_URL } from '../../shared/appUrl.mjs'
 import { ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, Legend, CartesianGrid, ResponsiveContainer } from 'recharts'
 import Sidebar from '../components/Sidebar'
@@ -499,7 +500,13 @@ export default function CeoB2CDashboard({ statement = 'pnl' }) {
     return upto.filter(function (d) { return d.month === month })
   }, [upto, month, activeWindow])
   const last = rows.length ? rows[rows.length - 1] : null
-  const mtd = useMemo(function () { return totals(rows, REV) }, [rows, REV])
+  // 26 Dec 2026: fixed costs (People, Offline, Corp. OH, Corp. Salary) count for
+  // the whole month in MTD / H1 / H2 / YTD (P&L, Month view, from December 2026).
+  const fixedRest = useMemo(function () {
+    if (isCashFlow || activeWindow || !rows.length) return []
+    return b2cFixedRestOfMonth(days, rows[rows.length - 1].date)
+  }, [isCashFlow, activeWindow, rows, data])
+  const mtd = useMemo(function () { return totals(rows.concat(fixedRest), REV) }, [rows, fixedRest, REV])
 
   // Compare like with like: a 12-day month to date is measured against the
   // first 12 days of the month before, never against its finished total. A
@@ -596,12 +603,12 @@ export default function CeoB2CDashboard({ statement = 'pnl' }) {
     if (!isFinite(y) || !isFinite(mo)) return null
     const sy = mo >= 4 ? y : y - 1
     const from = sy + '-04-01'
-    const t = totals(upto.filter(function (d) { return d.date >= from && d.date <= to }), REV)
+    const t = totals(upto.filter(function (d) { return d.date >= from && d.date <= to }).concat(fixedRest), REV)
     t.from = from
     t.to = to
     t.label = 'FY ' + sy + '-' + String((sy + 1) % 100).padStart(2, '0')
     return t
-  }, [rows, upto, REV])
+  }, [rows, upto, fixedRest, REV])
   const fyMargin = fy && fy.rev ? (fy.net / fy.rev) * 100 : null
 
   // H1 of that same fiscal year: 1 April to 30 September. Capped at whatever
@@ -615,13 +622,13 @@ export default function CeoB2CDashboard({ statement = 'pnl' }) {
     const h1To = fy.from.slice(0, 4) + '-09-30'
     const complete = fy.to >= h1To
     const to = complete ? h1To : fy.to
-    const t = totals(upto.filter(function (d) { return d.date >= fy.from && d.date <= to }), REV)
+    const t = totals(upto.filter(function (d) { return d.date >= fy.from && d.date <= to }).concat(complete ? [] : fixedRest), REV)
     t.from = fy.from
     t.to = to
     t.complete = complete
     t.label = 'H1 ' + fy.label.replace('FY ', '')
     return t
-  }, [fy, upto, REV])
+  }, [fy, upto, fixedRest, REV])
   const h1Margin = h1 && h1.rev ? (h1.net / h1.rev) * 100 : null
 
   // H2 of the same fiscal year: 1 October to 31 March. null until the YTD
@@ -635,13 +642,13 @@ export default function CeoB2CDashboard({ statement = 'pnl' }) {
     const h2To = (parseInt(fy.from.slice(0, 4), 10) + 1) + '-03-31'
     const complete = fy.to >= h2To
     const to = complete ? h2To : fy.to
-    const t = totals(upto.filter(function (d) { return d.date >= h2From && d.date <= to }), REV)
+    const t = totals(upto.filter(function (d) { return d.date >= h2From && d.date <= to }).concat(complete ? [] : fixedRest), REV)
     t.from = h2From
     t.to = to
     t.complete = complete
     t.label = 'H2 ' + fy.label.replace('FY ', '')
     return t
-  }, [fy, upto, REV])
+  }, [fy, upto, fixedRest, REV])
   const h2Margin = h2 && h2.rev ? (h2.net / h2.rev) * 100 : null
 
   // Consolidated says 'August-2026'; the cost tabs say 'Aug-2026'.
