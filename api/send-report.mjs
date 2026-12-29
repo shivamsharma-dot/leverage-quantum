@@ -2335,13 +2335,13 @@ async function postB2CReviewCopies(built, hook, approvalLabel) {
     if (image) {
       try {
         const files = [await slackUploadFile(hook.token, {
-          filename: image.filename + '.png', buffer: Buffer.from(image.pngBase64, 'base64'), title: 'Cash Flow statement',
+          filename: image.filename + '.png', buffer: Buffer.from(image.pngBase64, 'base64'), title: image.title || 'Cash Flow statement',
         })]
         if (image.csv) files.push(await slackUploadFile(hook.token, {
           filename: image.filename + '.csv', buffer: Buffer.from(image.csv, 'utf8'), title: 'Cash Flow statement (CSV)',
         }))
         await slackCompleteUpload(hook.token, { files, channel: hook.channel, threadTs: ts })
-      } catch (e) { console.error('[b2c daily report] cashflow image upload (sandbox) failed', e.message) }
+      } catch (e) { console.error('[b2c daily report] ' + statement + ' image upload (sandbox) failed', e.message) }
     }
     posted.push({ statement, pendingId, ts })
   }
@@ -2360,10 +2360,13 @@ async function postB2CReviewCopies(built, hook, approvalLabel) {
 // (default: Shivam) count. Needs the bot event message.im and scope im:history.
 const B2C_TRIGGER_SEND = 'send b2c daily report'
 const B2C_TRIGGER_CHECK = 'check b2c daily report'
+// 29 Dec 2026: the new-format P&L (FYTD / JFM / FY 2026-27) + Cash Flow, always as a review copy.
+const B2C_TRIGGER_NEW_PNL = 'send b2c new pnl'
 const B2C_TRIGGER_DEFAULT_USERS = ['U08NNBB7FBP'] // Shivam Sharma
 
 function b2cTriggerKind(text) {
   const first = String(text || '').split('\n')[0].toLowerCase().replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim().replace(/^quantum[,:]?\s+/, '')
+  if (first.startsWith(B2C_TRIGGER_NEW_PNL)) return 'new_pnl'
   if (first.startsWith(B2C_TRIGGER_SEND)) return 'send'
   if (first.startsWith(B2C_TRIGGER_CHECK)) return 'check'
   return null
@@ -2394,6 +2397,17 @@ async function handleB2CSlackTrigger(event) {
     return true
   }
   const triggeredBy = 'slack:' + event.user
+  if (kind === 'new_pnl') {
+    try {
+      const r = await postB2CNewPnlReview(triggeredBy)
+      await reply(':white_check_mark: *Review copy posted* in #dashboard-testing: B2C P&L (new format)' + (r.revenueTo ? ', FYTD through ' + r.revenueTo : '') + ', and Cash Flow. Approve there to send them to ' + r.approvalLabel + '.')
+    } catch (e) {
+      console.error('[b2c slack trigger] new pnl failed', e)
+      await reply(':x: The new-format P&L was not posted: ' + String(e.message || e).slice(0, 300))
+      await logReport({ report_type: 'b2c new pnl report (slack trigger)', recipients: [], status: 'failed', error: String(e.message || e).slice(0, 500), triggered_by: triggeredBy })
+    }
+    return true
+  }
   try {
     const data = await fetchB2CDataSafe()
     if (!data || data.configured === false) { await reply(':warning: The B2C sheet is not configured, nothing was sent.'); return true }
@@ -2581,6 +2595,70 @@ async function buildB2CDailyMessages(data, cfg, throughDate, dailyVersionId) {
   return built
 }
 
+// B2C P&L, new format (29 Dec 2026, Akshay Chaturvedi's ask): a SEPARATE report from the Daily
+// Report, which keeps going as before. Two jobs: the new-format P&L (native table, picture in its
+// thread, built by lib/b2cNewPnlReport.mjs from the B2C workbook's 'New P&L' tab) and the same
+// Cash Flow job the Daily Report sends. Pure build, no posting.
+async function buildB2CNewPnlJobs(data, cfg) {
+  const { fetchB2CNewPnlCsv } = await import('./crm-leads.js')
+  const { buildNewPnlJob } = await import('../lib/b2cNewPnlReport.mjs')
+  const src = await fetchB2CNewPnlCsv()
+  if (!src.configured) throw new Error('B2C sheet is not configured -- set it in Settings > Data.')
+  const { revenueTo, job } = buildNewPnlJob(src, { onImageError: e => console.error('[b2c new pnl] image render failed', e.message) })
+  const daily = await buildB2CDailyMessages(data, cfg, null, null)
+  const cashflow = daily.find(j => j.statement === 'cashflow')
+  return { revenueTo, jobs: cashflow ? [job, cashflow] : [job] }
+}
+
+// Posts the new-format P&L + Cash Flow as review copies in #dashboard-testing, each with
+// Approve / Disapprove; Approve asks for the CEO PIN and then posts to #b2c-leverage-core, same
+// as the Daily Report. Never posts straight to the real channel.
+async function postB2CNewPnlReview(triggeredBy) {
+  const data = await fetchB2CDataSafe()
+  if (!data || data.configured === false) throw new Error('B2C sheet is not configured -- set it in Settings > Data.')
+  const cfg = await getReportConfig()
+  const testId = findTestChannelId(cfg, 'dashboard-testing')
+  const hook = resolveSlackTarget(cfg, testId ? 'test:' + testId : 'test', {})
+  if (hook.mode !== 'bot' || !hook.channel) throw new Error(hook.missing || 'The #dashboard-testing sandbox channel is not configured.')
+  const approvalHook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), {})
+  const approvalLabel = approvalHook.mode === 'bot' && (approvalHook.channel || approvalHook.guarded) ? approvalDestinationLabel(approvalHook) : '(destination not configured)'
+  const built = await buildB2CNewPnlJobs(data, cfg)
+  const posted = await postB2CReviewCopies(built.jobs, hook, approvalLabel)
+  await logReport({ report_type: 'b2c new pnl report (sandbox)', recipients: ['slack:' + hook.label], status: 'sent', triggered_by: triggeredBy })
+  return { posted, revenueTo: built.revenueTo, approvalLabel }
+}
+
+// POST { type: 'b2c_new_pnl_report' } posts the review copies; { dryRun: true } only builds them
+// ({ includeImage: true } also returns the picture as base64, to check it before posting).
+async function handleB2CNewPnlReport(req, res) {
+  const { getSessionUser, canAccessDashboard } = await import('../lib/auth.mjs')
+  const me = getSessionUser(req)
+  if (!me) return res.status(401).json({ error: 'Not signed in' })
+  if (!canAccessDashboard(me.role, 'ceo_b2c_pnl') || !canAccessDashboard(me.role, 'ceo_b2c_cashflow')) {
+    return res.status(403).json({ error: 'Forbidden -- this report needs access to both Daily P&L and Cash Flow.' })
+  }
+  try {
+    if (req.body && req.body.dryRun === true) {
+      const data = await fetchB2CDataSafe()
+      if (!data || data.configured === false) return res.status(500).json({ error: 'B2C sheet is not configured -- set it in Settings > Data.' })
+      const built = await buildB2CNewPnlJobs(data, await getReportConfig())
+      return res.status(200).json({
+        ok: true, dryRun: true, revenueTo: built.revenueTo,
+        jobs: built.jobs.map(j => ({
+          statement: j.statement, messages: j.messages,
+          imageTitle: j.image ? (j.image.title || 'Cash Flow statement') : null,
+          imagePng: req.body.includeImage && j.image ? j.image.pngBase64 : undefined,
+        })),
+      })
+    }
+    const r = await postB2CNewPnlReview(me.email)
+    return res.status(200).json({ ok: true, ...r })
+  } catch (e) {
+    await logReport({ report_type: 'b2c new pnl report (sandbox)', recipients: [], status: 'failed', error: String(e.message || e).slice(0, 500), triggered_by: me.email })
+    return res.status(500).json({ error: e.message })
+  }
+}
+
 // Preview-only: anyone with real access to BOTH B2C pages looking at the
 // Daily Report popover before committing to a send (this report always
 // bundles P&L + Cash Flow together, so partial access to just one page
@@ -2748,7 +2826,8 @@ async function fetchPendingRow(pendingId) {
 // for the Quantum in-app preview (see b2cReport.js), reused here so the modal
 // shows real numbers instead of a bare "approve this?".
 function buildReportSummary(row) {
-  const label = row.statement === 'cashflow' ? 'Cash Flow' : 'P&L'
+  const isNew = row.statement === 'pnl_new'
+  const label = row.statement === 'cashflow' ? 'Cash Flow' : (isNew ? 'P&L (new format)' : 'P&L')
   const msg = (row.messages || [])[0] || {}
   const throughMatch = /Through (\d{4}-\d{2}-\d{2})/.exec(msg.text || '')
   const through = throughMatch ? throughMatch[1] : null
@@ -2757,7 +2836,8 @@ function buildReportSummary(row) {
   const strong = Array.isArray(table.strongRows) ? table.strongRows : []
   const headline = strong.map(i => {
     const r = rows[i]
-    return r ? { name: r[0], mtd: r[2] } : null
+    // The new-format P&L has FYTD in column 1 (column 2 is its % of revenue).
+    return r ? { name: r[0], mtd: isNew ? r[1] : r[2], col: isNew ? 'FYTD' : 'MTD' } : null
   }).filter(Boolean)
   return { label, through, headline }
 }
@@ -2771,7 +2851,7 @@ function summaryBlocks(summary) {
   if (summary.headline.length) {
     blocks.push({
       type: 'section',
-      text: { type: 'mrkdwn', text: summary.headline.map(h => '*' + h.name + ' (MTD):* ' + h.mtd).join('\n') },
+      text: { type: 'mrkdwn', text: summary.headline.map(h => '*' + h.name + ' (' + (h.col || 'MTD') + '):* ' + h.mtd).join('\n') },
     })
   }
   blocks.push({ type: 'divider' })
@@ -2974,7 +3054,7 @@ async function handleSlackViewSubmission(payload) {
             try {
               const files = [await slackUploadFile(token, {
                 filename: (row.image_filename || 'ceo-b2c-cashflow') + '.png',
-                buffer: Buffer.from(row.image_png_base64, 'base64'), title: 'Cash Flow statement',
+                buffer: Buffer.from(row.image_png_base64, 'base64'), title: row.statement === 'pnl_new' ? 'B2C P&L (new format)' : 'Cash Flow statement',
               })]
               if (row.image_csv) files.push(await slackUploadFile(token, {
                 filename: (row.image_filename || 'ceo-b2c-cashflow') + '.csv',
@@ -3015,7 +3095,7 @@ async function handleSlackViewSubmission(payload) {
       ]).catch(() => {})
     }
 
-    const label = row.statement === 'cashflow' ? 'Cash Flow' : 'P&L'
+    const label = row.statement === 'cashflow' ? 'Cash Flow' : (row.statement === 'pnl_new' ? 'P&L (new format)' : 'P&L')
     const notifyId = process.env.SLACK_DISAPPROVE_NOTIFY_USER_ID
     // Real bug fixed here: this used to log 'sent' just because notifyId was
     // SET, never checking whether slackSendDM actually succeeded -- a failed
@@ -3810,6 +3890,9 @@ export default async function handler(req, res) {
   }
   if ((req.body?.type || req.query?.type) === 'b2c_daily_report') {
     return handleB2CDailyReport(req, res)
+  }
+  if ((req.body?.type || req.query?.type) === 'b2c_new_pnl_report') {
+    return handleB2CNewPnlReport(req, res)
   }
   if ((req.body?.type || req.query?.type) === 'b2c_daily_preview') {
     return handleB2CDailyPreview(req, res)

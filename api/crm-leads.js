@@ -6394,6 +6394,25 @@ export async function fetchB2CData() {
   return { configured: true, pnl: pnl, cashFlow: cashFlow, monthly: monthly, cashflowStatement: cashflowStatement, cashflowStatementV2: cashflowStatementV2, ts: Date.now() };
 }
 
+// B2C P&L, new format (FYTD | JFM est. | FY 2026-27), 29 Dec 2026. The 'New P&L' tab of the same
+// B2C workbook does all the arithmetic in formulas; this only hands back its CSV (A1:G28, the
+// table) and the helper dates (I1:J2: 'Revenue to' and 'Fixed cost to'), headers=0 so gviz never
+// guesses a header row. Parsed by shared/b2cNewPnl.mjs. Used by api/send-report.mjs's
+// b2c_new_pnl_report.
+const B2C_NEW_PNL_SHEET_TAB = 'New P&L';
+export async function fetchB2CNewPnlCsv() {
+  const id = await getB2CSheetId();
+  if (!id) return { configured: false, tableCsv: '', datesCsv: '' };
+  const base = 'https://docs.google.com/spreadsheets/d/' + id + '/gviz/tq?tqx=out:csv&headers=0&sheet=' + encodeURIComponent(B2C_NEW_PNL_SHEET_TAB);
+  const grab = async function (range) {
+    const r = await fetch(base + '&range=' + range, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (!r.ok) throw new Error('New P&L tab: sheet ' + r.status);
+    return r.text();
+  };
+  const [tableCsv, datesCsv] = await Promise.all([grab('A1:G40'), grab('I1:J2')]);
+  return { configured: true, tableCsv: tableCsv, datesCsv: datesCsv };
+}
+
 // SR deposits by day from the B2C workbook's PM tab (deposit_date, SR_Online_Revenue,
 // SR_Offline_Revenue, columns N to T). Daily P&L's SR Online / SR Offline columns are
 // SUMIFS of these by date, so the Daily Report's direct-post check (lib/b2cDailyChecks.mjs)
