@@ -553,3 +553,12 @@ Akshay Chaturvedi asked (via Bharti Singh) for a separate B2C P&L format; the cu
 - Bharti's split, not Finance's 52% corp salary / 65% corp OH shares (Shivam's call): People support = direct costs moved out of corp OH; corp salary split per person. Apr-Sep EBITDA ~3.95 Cr better than the current P&L by design.
 - 29 Dec: FYTD-only image (1 Apr to 27 Dec, EBITDA -30.86 Cr, -26.5%) posted by hand as Shivam to #dashboard-testing, then #b2c-leverage-core (ts 1798520994.014259) with "Will close JFM in the second half". No Quantum code yet.
 - Open: JFM revenue (Manish), JFM offline and branding estimates; build the Approve + PIN version in Quantum. Found, not changed: Daily P&L Nov/Dec People (M) use Oct's 'Historical Data (Apr-Jul)'!I11 (2.77 Cr), while Nov's own I12 is 2.58 Cr.
+
+## 2026-12-29 (later) -- B2C P&L new format: separate Quantum report with Cash Flow (commit `83c4aff`)
+
+Separate from the Daily Report, which keeps going as before. Posts the new-format P&L (native table: Line item | FYTD | % | JFM est. | % | FY 2026-27 (est.) | %, picture in its thread) plus the usual Cash Flow job (table, picture in thread) as review copies in #dashboard-testing; Approve + PIN sends each to #b2c-leverage-core (statement `pnl_new` in `b2c_pending_reports`).
+- Data: B2C workbook tab "New P&L" (formulas; A1:G40 table, I1:J2 helper dates "Revenue to" / "Fixed cost to"), read by `fetchB2CNewPnlCsv` in `api/crm-leads.js` (gviz, headers=0). FY 2026-27 columns F:G = FYTD + JFM, added 29 Dec; helper dates moved from G:H to I:J.
+- Code: `shared/b2cNewPnl.mjs` (parse + Slack message), `lib/b2cNewPnlImage.mjs` (picture), `lib/b2cNewPnlReport.mjs` (job); `api/send-report.mjs` `buildB2CNewPnlJobs` / `postB2CNewPnlReview` / `handleB2CNewPnlReport`.
+- Trigger: POST `/api/send-report` `{type:'b2c_new_pnl_report'}` (`dryRun:true`, `includeImage:true` to check first), or DM the Quantum app "send b2c new pnl" (same allowed users as the Daily Report trigger). Always a review copy, never direct. No schedule yet.
+- Tests use made-up numbers only (public repo): `tests/unit/b2cNewPnl*.test.js`, `tests/integration/b2cNewPnlReport.test.js`.
+- Open: JFM questions with Bharti (AC / Leverage One net or gross of refund allowance; JFM corp overheads); how often it should go.
