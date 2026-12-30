@@ -6409,7 +6409,7 @@ export async function fetchB2CNewPnlCsv() {
     if (!r.ok) throw new Error('New P&L tab: sheet ' + r.status);
     return r.text();
   };
-  const [tableCsv, datesCsv] = await Promise.all([grab('A1:G40'), grab('I1:J2')]);
+  const [tableCsv, datesCsv] = await Promise.all([grab('A1:I40'), grab('I1:L2')]);
   return { configured: true, tableCsv: tableCsv, datesCsv: datesCsv };
 }
 

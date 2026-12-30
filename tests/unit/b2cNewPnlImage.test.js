@@ -21,3 +21,12 @@ describe('renderNewPnlPng', () => {
     expect(() => renderNewPnlPng({ configured: false, rows: [] }, {})).toThrow()
   })
 })
+
+describe('renderNewPnlPng with MTD', () => {
+  it('draws a wider picture when the MTD column is there', () => {
+    const plain = renderNewPnlPng({ configured: true, rows }, { revenueTo: '2026-12-28' })
+    const withMtd = renderNewPnlPng({ configured: true, hasMtd: true, rows: rows.map(r => ({ ...r, mtd: r.fytd == null ? null : Math.round(r.fytd / 5) })) }, { revenueTo: '2026-12-28' })
+    expect(withMtd.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+    expect(withMtd.readUInt32BE(16)).toBeGreaterThan(plain.readUInt32BE(16))
+  })
+})

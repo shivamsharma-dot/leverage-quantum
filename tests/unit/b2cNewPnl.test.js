@@ -21,9 +21,9 @@ const CSV = [
 describe('parseNewPnlCsv', () => {
   it('reads every line with its three amounts and skips the header row', () => {
     const p = parseNewPnlCsv(CSV)
-    expect(p.rows[0]).toEqual({ label: 'Revenue', fytd: null, jfm: null, fy: null })
+    expect(p.rows[0]).toEqual({ label: 'Revenue', mtd: null, fytd: null, jfm: null, fy: null })
     const sr = p.rows.find(r => r.label === 'SR')
-    expect(sr).toEqual({ label: 'SR', fytd: 20000000, jfm: 8000000, fy: 28000000 })
+    expect(sr).toEqual({ label: 'SR', mtd: null, fytd: 20000000, jfm: 8000000, fy: 28000000 })
     expect(p.rows.some(r => r.label === 'Line item')).toBe(false)
   })
 
@@ -89,5 +89,33 @@ describe('buildNewPnlMessage', () => {
     const e = z.table.rows.find(r => r[0] === 'EBITDA')
     expect(e[4]).toBe('-')
     expect(e[2]).toBe('-5.0%')
+  })
+})
+
+// 30 Dec 2026: MTD column (Manish Singh's ask). Made-up numbers.
+describe('MTD layout (9 columns)', () => {
+  const CSV9 = [
+    '"Line item","","","","","","","",""',
+    '"Revenue","","","","","","","",""',
+    '"SR","50,00,000","25.00%","2,00,00,000","20.00%","80,00,000","20.00%","2,80,00,000","20.00%"',
+    '"Total revenue","2,00,00,000","100.00%","10,00,00,000","100.00%","4,00,00,000","100.00%","14,00,00,000","100.00%"',
+    '"EBITDA","-30,00,000","-15.00%","-1,50,00,000","-15.00%","20,00,000","5.00%","-1,30,00,000","-9.29%"',
+  ].join('\n')
+  it('reads MTD, FYTD, JFM and FY from a 9-column tab', () => {
+    const p = parseNewPnlCsv(CSV9)
+    expect(p.hasMtd).toBe(true)
+    expect(p.rows.find(r => r.label === 'SR')).toEqual({ label: 'SR', mtd: 5000000, fytd: 20000000, jfm: 8000000, fy: 28000000 })
+  })
+  it('keeps reading the old 7-column tab, with no MTD', () => {
+    const p = parseNewPnlCsv('"SR","2,00,00,000","20.00%","80,00,000","20.00%","2,80,00,000","20.00%"\n"Total revenue","10,00,00,000","100%","4,00,00,000","100%","14,00,00,000","100%"')
+    expect(p.hasMtd).toBe(false)
+    expect(p.rows[0].fytd).toBe(20000000)
+    expect(p.rows[0].mtd).toBe(null)
+  })
+  it('puts MTD first in the message, with its own % of revenue', () => {
+    const m = buildNewPnlMessage(parseNewPnlCsv(CSV9), { revenueTo: '2026-12-28' })
+    expect(m.table.columns).toEqual(['Line item', 'MTD', '% of rev', 'FYTD', '% of rev', 'JFM est.', '% of rev', 'FY 2026-27 (est.)', '% of rev'])
+    expect(m.table.rows.find(r => r[0] === 'EBITDA')).toEqual(['EBITDA', '-₹30.00 L', '-15.0%', '-₹1.50 Cr', '-15.0%', '₹20.00 L', '5.0%', '-₹1.30 Cr', '-9.3%'])
+    expect(m.text).toMatch(/MTD: 1 to 28 Dec 2026/)
   })
 })

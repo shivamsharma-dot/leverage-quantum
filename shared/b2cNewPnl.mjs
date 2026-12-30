@@ -51,10 +51,15 @@ function num(v) {
 export function parseNewPnlCsv(csv) {
   const lines = splitCsv(csv)
   const body = lines.length && String(lines[0][0] || '').trim().toLowerCase() === 'line item' ? lines.slice(1) : lines
+  // 30 Dec 2026: the tab gained an MTD column first (MTD | % | FYTD | % | JFM | % | FY | %). A
+  // number in the 8th column means that layout; otherwise it is the older FYTD | JFM | FY one.
+  const hasMtd = body.some(c => num(c[7]) != null)
   const rows = body
-    .map(c => ({ label: String(c[0] || '').trim(), fytd: num(c[1]), jfm: num(c[3]), fy: num(c[5]) }))
+    .map(c => hasMtd
+      ? { label: String(c[0] || '').trim(), mtd: num(c[1]), fytd: num(c[3]), jfm: num(c[5]), fy: num(c[7]) }
+      : { label: String(c[0] || '').trim(), mtd: null, fytd: num(c[1]), jfm: num(c[3]), fy: num(c[5]) })
     .filter(r => r.label)
-  return { configured: rows.some(r => r.fytd != null), rows }
+  return { configured: rows.some(r => r.fytd != null), hasMtd, rows }
 }
 
 // The tab's helper dates come back as the sheet shows them (M/D/YYYY).
@@ -86,12 +91,19 @@ export function longDate(iso) {
   return m ? Number(m[3]) + ' ' + MONTHS[Number(m[2]) - 1] + ' ' + m[1] : ''
 }
 
+// '2026-12-28' -> '1 to 28 Dec 2026'
+export function mtdLabel(revenueTo) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(revenueTo || ''))
+  return m ? '1 to ' + Number(m[3]) + ' ' + MONTHS[Number(m[2]) - 1] + ' ' + m[1] : 'month to date'
+}
+
 export function fytdLabel(revenueTo) {
   const d = longDate(revenueTo)
   return d ? '1 Apr to ' + d : 'FYTD'
 }
 
 export const NEW_PNL_COLUMNS = ['Line item', 'FYTD', '% of rev', 'JFM est.', '% of rev', 'FY 2026-27 (est.)', '% of rev']
+export const NEW_PNL_COLUMNS_MTD = ['Line item', 'MTD', '% of rev'].concat(NEW_PNL_COLUMNS.slice(1))
 export const NEW_PNL_FOOTNOTE = 'Dec fixed costs are full month. Dec cost split and JFM are estimates. FY 2026-27 = FYTD + JFM.'
 
 const cellText = v => ({ type: 'raw_text', text: v == null || v === '' ? '-' : String(v) })
@@ -102,17 +114,20 @@ export function buildNewPnlMessage(parsed, opts) {
   const o = opts || {}
   const rows = (parsed && parsed.rows) || []
   const tot = rows.find(r => r.label === 'Total revenue') || {}
-  const plain = rows.filter(r => !NEW_PNL_HEADINGS.has(r.label)).map(r => [
-    r.label,
-    money(r.fytd), pct(r.fytd, tot.fytd),
-    money(r.jfm), pct(r.jfm, tot.jfm),
-    money(r.fy), pct(r.fy, tot.fy),
-  ])
+  const hasMtd = !!(parsed && parsed.hasMtd)
+  const COLS = hasMtd ? NEW_PNL_COLUMNS_MTD : NEW_PNL_COLUMNS
+  const plain = rows.filter(r => !NEW_PNL_HEADINGS.has(r.label)).map(r => [r.label]
+    .concat(hasMtd ? [money(r.mtd), pct(r.mtd, tot.mtd)] : [])
+    .concat([
+      money(r.fytd), pct(r.fytd, tot.fytd),
+      money(r.jfm), pct(r.jfm, tot.jfm),
+      money(r.fy), pct(r.fy, tot.fy),
+    ]))
   const strongRows = plain.map((r, i) => NEW_PNL_BOLD.has(r[0]) ? i : -1).filter(i => i >= 0)
-  const tableRows = [NEW_PNL_COLUMNS.map(cellBold)].concat(plain.map(r => r.map(NEW_PNL_BOLD.has(r[0]) ? cellBold : cellText)))
-  const cols = NEW_PNL_COLUMNS.map((_, i) => i === 0 ? { is_wrapped: true, align: 'left' } : { align: 'right' })
+  const tableRows = [COLS.map(cellBold)].concat(plain.map(r => r.map(NEW_PNL_BOLD.has(r[0]) ? cellBold : cellText)))
+  const cols = COLS.map((_, i) => i === 0 ? { is_wrapped: true, align: 'left' } : { align: 'right' })
   const head = ':bar_chart: *B2C - P&L (new format)*'
-  const sub = '_FYTD: ' + fytdLabel(o.revenueTo) + '. JFM: Jan to Mar 2027 estimate. FY 2026-27: FYTD + JFM.' + (o.revenueTo ? ' Through ' + o.revenueTo + '.' : '') + '_'
+  const sub = '_' + (hasMtd ? 'MTD: ' + mtdLabel(o.revenueTo) + '. ' : '') + 'FYTD: ' + fytdLabel(o.revenueTo) + '. JFM: Jan to Mar 2027 estimate. FY 2026-27: FYTD + JFM.' + (o.revenueTo ? ' Through ' + o.revenueTo + '.' : '') + '_'
   return {
     key: 'b2c_new_pnl', label: 'B2C - P&L (new format)', attach: true,
     text: head + '\n' + sub,
@@ -122,7 +137,7 @@ export function buildNewPnlMessage(parsed, opts) {
       { type: 'table', block_id: 'b2c_new_pnl_table', column_settings: cols, rows: tableRows },
       { type: 'context', elements: [{ type: 'mrkdwn', text: NEW_PNL_FOOTNOTE }] },
     ],
-    table: { columns: NEW_PNL_COLUMNS.slice(), rows: plain, strongRows },
+    table: { columns: COLS.slice(), rows: plain, strongRows },
     context: NEW_PNL_FOOTNOTE,
   }
 }

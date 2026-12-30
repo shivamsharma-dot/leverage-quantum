@@ -69,3 +69,10 @@ describe('newPnlDirectProblems', () => {
     expect(newPnlDirectProblems(null, '2026-12-28')[0]).toMatch(/could not run/i)
   })
 })
+
+describe('revenueToFromDatesCsv after the MTD column moved the helper dates', () => {
+  it('finds "Revenue to" wherever it sits in the first row', () => {
+    expect(revenueToFromDatesCsv('"% of rev","","Revenue to","12/28/2026"\n"","","Fixed cost to","12/31/2026"')).toBe('2026-12-28')
+    expect(revenueToFromDatesCsv('"Revenue to","12/28/2026","",""')).toBe('2026-12-28')
+  })
+})
