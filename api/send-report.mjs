@@ -435,8 +435,19 @@ async function handleSlackChannelHistory(req, res) {
     return r.json()
   }
   try {
-    let id = /^[CG][A-Z0-9]{8,}$/.test(want) ? want : ''
+    let id = /^[CGD][A-Z0-9]{8,}$/.test(want) ? want : ''
     let name = want
+    // 30 Dec 2026: a user id (U...) reads the bot's own DM with that person (im:history), so an
+    // admin can see what the bot sent them; Slack shows nobody else a bot's DMs.
+    if (!id && /^[UW][A-Z0-9]{8,}$/.test(want)) {
+      const o = await (await fetch('https://slack.com/api/conversations.open', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ users: want }),
+      })).json().catch(() => ({}))
+      if (!o.ok || !o.channel || !o.channel.id) return res.status(502).json({ error: 'Could not open the bot DM: ' + (o.error || 'unknown') })
+      id = o.channel.id
+      name = 'DM with ' + want
+    }
     if (!id) {
       let cursor = ''
       do {
@@ -488,6 +499,10 @@ async function handleSlackChannelHistory(req, res) {
         text: String(m.text || '').slice(0, Math.max(40, Math.min(4000, parseInt(req.body?.chars || req.query?.chars || '1500', 10) || 1500))),
         replies: m.reply_count || 0,
         files: (m.files || []).map(f => f.name || f.title).filter(Boolean),
+        table: (m.blocks || []).filter(b => b.type === 'table').map(b => (b.rows || []).map(r => r.map(c => c.text || (c.elements || []).map(e => (e.elements || []).map(x => x.text || '').join('')).join('')).join(' | '))),
+        threadFiles: m.reply_count && (req.body?.withReplies || req.query?.withReplies)
+          ? await call('conversations.replies', { channel: id, ts: m.ts, limit: '20' }).then(d => (d.messages || []).slice(1).flatMap(x => (x.files || []).map(f => f.name || f.title))).catch(() => [])
+          : undefined,
       })
     }
     const fromUser = String(req.body?.fromUser || req.query?.fromUser || '').toLowerCase()
