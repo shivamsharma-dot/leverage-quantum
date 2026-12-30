@@ -2395,6 +2395,40 @@ async function handleB2CCashflowResend(req, res) {
   }
 }
 
+// Admin-only (30 Dec 2026): sends the old Daily Report (Daily P&L + Cash Flow) through a given day
+// to the people in b2c_daily_dm_users by DM, for a catch-up send. Same sheet checks for that day;
+// posts nothing if any fail. Logged as 'b2c daily report (dm resend)', which the once-a-day guard
+// ignores, so the day's own automatic send still goes. { dryRun: true } builds only.
+async function handleB2CDailyDmResend(req, res) {
+  const { getSessionUser } = await import('../lib/auth.mjs')
+  const me = getSessionUser(req)
+  if (!me) return res.status(401).json({ error: 'Not signed in' })
+  if (me.role !== 'admin') return res.status(403).json({ error: 'Admin only' })
+  try {
+    const throughDate = String((req.body && req.body.throughDate) || '')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(throughDate)) return res.status(400).json({ error: 'throughDate (YYYY-MM-DD) is required.' })
+    const data = await fetchB2CDataSafe()
+    if (!data || data.configured === false) return res.status(500).json({ error: 'B2C sheet is not configured.' })
+    const cfg = await getReportConfig()
+    const users = parseDmUsers(cfg.b2c_daily_dm_users)
+    if (!users.length) return res.status(400).json({ error: 'No DM recipients set (b2c_daily_dm_users).' })
+    const dvId = (B2C_DAILY_REPORT_VERSIONS.find(v => v.scheduled) || B2C_DAILY_REPORT_VERSIONS[0]).id
+    const built = await buildB2CDailyMessages(data, cfg, throughDate, dvId)
+    const checks = await runB2CDailyChecks(data, throughDate, dvId).catch(e => ({ ok: false, problems: ['Checks could not run: ' + e.message] }))
+    const summary = built.map(j => ({ statement: j.statement, text: (j.messages[0] && j.messages[0].text || '').slice(0, 200), hasImage: !!(j.image && j.image.pngBase64) }))
+    if (req.body && req.body.dryRun) return res.status(200).json({ ok: true, dryRun: true, recipients: dmLabel(users), checks, jobs: summary })
+    if (!checks.ok) return res.status(409).json({ error: 'Checks failed, nothing sent.', checks })
+    const token = process.env.SLACK_BOT_TOKEN
+    if (!token) return res.status(500).json({ error: 'SLACK_BOT_TOKEN is not set.' })
+    const results = await postB2CJobsToDms(token, users, built)
+    const okAny = results.some(r => r.ok)
+    await logReport({ report_type: 'b2c daily report (dm resend)', recipients: users.map(u => 'slack-dm:' + u.id), status: okAny ? 'sent' : 'failed', error: dmFailureText(results).slice(0, 500) || undefined, triggered_by: me.email })
+    return res.status(okAny ? 200 : 502).json({ ok: okAny, results, checks })
+  } catch (e) {
+    return res.status(500).json({ error: e.message })
+  }
+}
+
 async function postB2CReviewCopies(built, hook, approvalLabel) {
   const posted = []
   for (const job of built) {
@@ -4009,6 +4043,9 @@ export default async function handler(req, res) {
   }
   if ((req.body?.type || req.query?.type) === 'slack_edit_bot_message') {
     return handleSlackEditBotMessage(req, res)
+  }
+  if ((req.body?.type || req.query?.type) === 'b2c_daily_dm_resend') {
+    return handleB2CDailyDmResend(req, res)
   }
   if ((req.body?.type || req.query?.type) === 'b2c_cashflow_resend') {
     return handleB2CCashflowResend(req, res)
