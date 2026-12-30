@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest'
-import { buildNewPnlJob, revenueToFromDatesCsv, NEW_PNL_STATEMENT, NEW_PNL_IMAGE_TITLE } from '../../lib/b2cNewPnlReport.mjs'
+import { buildNewPnlJob, revenueToFromDatesCsv, newPnlDirectProblems, NEW_PNL_STATEMENT, NEW_PNL_IMAGE_TITLE } from '../../lib/b2cNewPnlReport.mjs'
 
 // Made-up numbers (this repo is public), in the shape gviz returns for the tab (headers=0):
 // numeric columns' header text comes back blank.
@@ -46,5 +46,26 @@ describe('revenueToFromDatesCsv', () => {
     expect(revenueToFromDatesCsv(DATES)).toBe('2026-12-28')
     expect(revenueToFromDatesCsv('"Revenue to",""')).toBe(null)
     expect(revenueToFromDatesCsv('')).toBe(null)
+  })
+})
+
+describe('newPnlDirectProblems', () => {
+  it('passes when the sheet checks pass and the New P&L runs to the same day', () => {
+    expect(newPnlDirectProblems({ ok: true, cutoff: '2026-12-28', problems: [] }, '2026-12-28')).toEqual([])
+  })
+  it('keeps every sheet-check problem', () => {
+    expect(newPnlDirectProblems({ ok: false, cutoff: '2026-12-28', problems: ['a', 'b'] }, '2026-12-28')).toEqual(['a', 'b'])
+  })
+  it('flags a New P&L that does not run to the checked day', () => {
+    const p = newPnlDirectProblems({ ok: true, cutoff: '2026-12-28', problems: [] }, '2026-12-27')
+    expect(p).toHaveLength(1)
+    expect(p[0]).toMatch(/27 Dec/)
+    expect(p[0]).toMatch(/28 Dec/)
+  })
+  it('flags a missing New P&L date', () => {
+    expect(newPnlDirectProblems({ ok: true, cutoff: '2026-12-28', problems: [] }, null)[0]).toMatch(/New P&L/)
+  })
+  it('handles checks that could not run', () => {
+    expect(newPnlDirectProblems(null, '2026-12-28')[0]).toMatch(/could not run/i)
   })
 })

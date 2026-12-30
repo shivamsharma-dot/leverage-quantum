@@ -8,6 +8,7 @@ import { HOME_REPORTS, menuBlocks, homeReportBlocks, publishHome, resolveQuantum
 // ever be reached via a dynamic import()).
 import { B2C_FULL_TABLE_VERSIONS, B2C_CASHFLOW_TABLE_VERSIONS, B2C_DAILY_REPORT_VERSIONS } from '../src/lib/b2cReport.js'
 import { parseDmUsers, dmLabel, approvalRoute, b2cImageTitle } from '../lib/b2cDailyDm.mjs'
+import { newPnlDirectProblems } from '../lib/b2cNewPnlReport.mjs'
 import { buildB2CServerContext } from '../lib/b2cServerContext.mjs'
 import { readEbitdaView, ebitdaYesterday, parseEbitdaView, buildEbitdaReport, extractEbitdaViewSections, onlineOfflineParsed, onlineOfflineSections, materialiseMessages, EBITDA_MONTHS, combineParsed, combineSections, ebitdaMonthStart, readEbitdaTab, extractSeniorManagers, EBITDA_COMBINED_TAB, EBITDA_SHEET_ID, breakEvenNeed, VAS_BREAK_EVEN_MANAGERS, COMBINED_LABEL } from '../lib/ebitdaManagerReport.mjs'
 import crypto from 'node:crypto'
@@ -2239,9 +2240,10 @@ async function runB2CDailyChecks(data, throughDate, dailyVersionId) {
 // Approve or PIN, but only if every sheet check in lib/b2cDailyChecks.mjs passes and the report has
 // not already gone out today (IST). Used by the scheduled run in 'direct' mode and by the Slack
 // trigger message. Returns { posted, destination, checks } or { alreadySent } or { problems, checks }.
-async function b2cDailySentTodayIST() {
+async function b2cDailySentTodayIST(types) {
   const istMidnight = new Date(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) + 'T00:00:00+05:30').toISOString()
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/report_logs?select=report_type&status=eq.sent&sent_at=gte.${encodeURIComponent(istMidnight)}&report_type=in.(${encodeURIComponent('"b2c pnl report (approved)","b2c daily report (direct)"')})&limit=1`, {
+  const list = (types || ['b2c pnl report (approved)', 'b2c daily report (direct)']).map(t => '"' + t + '"').join(',')
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/report_logs?select=report_type&status=eq.sent&sent_at=gte.${encodeURIComponent(istMidnight)}&report_type=in.(${encodeURIComponent(list)})&limit=1`, {
     headers: { apikey: SUPABASE_SERVICE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_KEY}` },
   })
   if (!r.ok) throw new Error('could not read report_logs (' + r.status + ')')
@@ -2472,8 +2474,10 @@ async function handleB2CSlackTrigger(event) {
   const triggeredBy = 'slack:' + event.user
   if (kind === 'new_pnl') {
     try {
-      const r = await postB2CNewPnlReview(triggeredBy)
-      await reply(':white_check_mark: *Review copy posted* in #dashboard-testing: B2C P&L (new format)' + (r.revenueTo ? ', FYTD through ' + r.revenueTo : '') + ', and Cash Flow. Approve there to send them to ' + r.approvalLabel + '.')
+      const r = await sendB2CNewPnlDaily(triggeredBy)
+      if (r.alreadySent) await reply(':information_source: The B2C P&L (new format) has already gone out today, so nothing was posted.')
+      else if (r.posted) await reply(':white_check_mark: *Posted* the B2C P&L (new format) and Cash Flow to ' + r.destination + ' (through ' + r.cutoff + '). Sheet checks passed.')
+      else await reply(':warning: *Not posted to ' + r.approvalLabel + '.* ' + r.problems.slice(0, 12).map(x => '\n• ' + x).join('') + '\nThe review copy is in #dashboard-testing: fix the sheet and send the message again, or Approve the copy there if it is right.')
     } catch (e) {
       console.error('[b2c slack trigger] new pnl failed', e)
       await reply(':x: The new-format P&L was not posted: ' + String(e.message || e).slice(0, 300))
@@ -2699,6 +2703,52 @@ async function postB2CNewPnlReview(triggeredBy) {
   const posted = await postB2CReviewCopies(built.jobs, hook, approvalLabel)
   await logReport({ report_type: 'b2c new pnl report (sandbox)', recipients: ['slack:' + hook.label], status: 'sent', triggered_by: triggeredBy })
   return { posted, revenueTo: built.revenueTo, approvalLabel }
+}
+
+// 30 Dec 2026: the daily automation's 'send b2c new pnl' posts the new-format P&L + Cash Flow
+// straight to the approval channel (#b2c-leverage-core), once a day, when the Daily Report's
+// sheet checks pass and the New P&L tab runs to the same day. Otherwise it falls back to the
+// review copy in #dashboard-testing (Approve + PIN) with the reasons listed.
+const NEW_PNL_SENT_TYPES = ['b2c new pnl report (direct)', 'b2c pnl_new report (approved)']
+async function sendB2CNewPnlDaily(triggeredBy) {
+  if (await b2cDailySentTodayIST(NEW_PNL_SENT_TYPES)) return { alreadySent: true }
+  const data = await fetchB2CDataSafe()
+  if (!data || data.configured === false) throw new Error('B2C sheet is not configured -- set it in Settings > Data.')
+  const cfg = await getReportConfig()
+  const testId = findTestChannelId(cfg, 'dashboard-testing')
+  const hook = resolveSlackTarget(cfg, testId ? 'test:' + testId : 'test', {})
+  if (hook.mode !== 'bot' || !hook.channel) throw new Error(hook.missing || 'The #dashboard-testing sandbox channel is not configured.')
+  const built = await buildB2CNewPnlJobs(data, cfg)
+  const dvId = (B2C_DAILY_REPORT_VERSIONS.find(v => v.scheduled) || B2C_DAILY_REPORT_VERSIONS[0]).id
+  const checks = await runB2CDailyChecks(data, null, dvId).catch(e => ({ ok: false, problems: ['Checks could not run: ' + e.message] }))
+  const problems = newPnlDirectProblems(checks, built.revenueTo)
+  const realHook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), { allowGuarded: true })
+  if (!problems.length && !(realHook.mode === 'bot' && realHook.channel)) problems.push('The approval channel is not configured.')
+  if (problems.length) {
+    const approvalHook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), {})
+    const approvalLabel = approvalHook.mode === 'bot' && (approvalHook.channel || approvalHook.guarded) ? approvalDestinationLabel(approvalHook) : '(destination not configured)'
+    await postB2CReviewCopies(built.jobs, hook, approvalLabel)
+    await logReport({ report_type: 'b2c new pnl report (direct held)', recipients: ['slack:' + hook.label], status: 'failed', error: problems.join(' | ').slice(0, 500), triggered_by: triggeredBy })
+    return { held: true, problems, approvalLabel, revenueTo: built.revenueTo }
+  }
+  for (const job of built.jobs) {
+    let parentTs = null
+    for (const m of job.messages) { const t = await slackPostReportMessage(realHook.token, realHook.channel, m); if (!parentTs) parentTs = t }
+    if (job.image && job.image.pngBase64) {
+      try {
+        const files = [await slackUploadFile(realHook.token, {
+          filename: job.image.filename + '.png', buffer: Buffer.from(job.image.pngBase64, 'base64'), title: job.image.title || b2cImageTitle(job.statement),
+        })]
+        await slackCompleteUpload(realHook.token, { files, channel: realHook.channel, threadTs: parentTs || undefined })
+      } catch (e) { console.error('[b2c new pnl] picture upload (direct) failed', e.message) }
+    }
+  }
+  const destination = approvalDestinationLabel(realHook)
+  await logReport({ report_type: 'b2c new pnl report (direct)', recipients: ['slack:' + (realHook.label || '?')], status: 'sent', triggered_by: triggeredBy })
+  await slackPostBlocks(hook.token, hook.channel, 'B2C P&L (new format) posted directly', [
+    { type: 'section', text: { type: 'mrkdwn', text: ':white_check_mark: *B2C P&L (new format) and Cash Flow posted directly to ' + destination + '* (through ' + checks.cutoff + '). Sheet checks passed.' } },
+  ]).catch(() => {})
+  return { posted: true, destination, revenueTo: built.revenueTo, cutoff: checks.cutoff }
 }
 
 // POST { type: 'b2c_new_pnl_report' } posts the review copies; { dryRun: true } only builds them
