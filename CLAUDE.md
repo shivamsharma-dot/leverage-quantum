@@ -562,3 +562,10 @@ Separate from the Daily Report, which keeps going as before. Posts the new-forma
 - Trigger: POST `/api/send-report` `{type:'b2c_new_pnl_report'}` (`dryRun:true`, `includeImage:true` to check first), or DM the Quantum app "send b2c new pnl" (same allowed users as the Daily Report trigger). Always a review copy, never direct. No schedule yet.
 - Tests use made-up numbers only (public repo): `tests/unit/b2cNewPnl*.test.js`, `tests/integration/b2cNewPnlReport.test.js`.
 - Open: JFM questions with Bharti (AC / Leverage One net or gross of refund allowance; JFM corp overheads); how often it should go.
+
+## 2026-12-30 -- B2C: old Daily Report by DM only, new format daily to #b2c-leverage-core (commits `66eb08c`, `c1cd098`)
+
+Shivam's call: the old Daily Report (Daily P&L + Cash Flow) goes ONLY by DM from the bot to Shubham Bansal and Aayush Juneja, no longer to #b2c-leverage-core; the core channel gets only the new-format report (FYTD / JFM est. / FY 2026-27 + Cash Flow), through the same daily automation.
+- `app_preferences.b2c_daily_dm_users` = `[{id, name}]` (set 30 Dec to Shubham Bansal U0BKWELHAJH, Aayush Juneja U0CN0U278LS). Set = the Daily Report's statements `pnl` / `cashflow` go to those DMs, both on the direct send (`tryB2CDirectPost`) and on Approve + PIN; unset = the channel, as before. Helpers in `lib/b2cDailyDm.mjs` (tests `tests/unit/b2cDailyDm.test.js`). The bot needs `im:write` (if missing, Quantum's reply says it could not DM and the review copy lands in #dashboard-testing).
+- New format: its Cash Flow job is now statement `cashflow_new`, so its Approve always goes to the channel. The Slack trigger "send b2c new pnl" now posts straight to the approval channel once a day (`sendB2CNewPnlDaily`), when the Daily Report's sheet checks pass and the New P&L tab's "Revenue to" equals the checked day (`newPnlDirectProblems`); otherwise review copy + reasons. POST `type:'b2c_new_pnl_report'` from the page still makes a review copy only.
+- Cloud jobs ("B2C Daily Reporting" and the 7:30 PM final) told via Rough sheet 'P&L reminder log'!P16: send two triggers once the pre-check is clean, 'send b2c daily report' then 'send b2c new pnl'.
