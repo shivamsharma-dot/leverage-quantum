@@ -7,6 +7,7 @@ import { HOME_REPORTS, menuBlocks, homeReportBlocks, publishHome, resolveQuantum
 // (unlike api/crm-leads.js below, which is bundled CommonJS and must only
 // ever be reached via a dynamic import()).
 import { B2C_FULL_TABLE_VERSIONS, B2C_CASHFLOW_TABLE_VERSIONS, B2C_DAILY_REPORT_VERSIONS } from '../src/lib/b2cReport.js'
+import { parseDmUsers, dmLabel, approvalRoute, b2cImageTitle } from '../lib/b2cDailyDm.mjs'
 import { buildB2CServerContext } from '../lib/b2cServerContext.mjs'
 import { readEbitdaView, ebitdaYesterday, parseEbitdaView, buildEbitdaReport, extractEbitdaViewSections, onlineOfflineParsed, onlineOfflineSections, materialiseMessages, EBITDA_MONTHS, combineParsed, combineSections, ebitdaMonthStart, readEbitdaTab, extractSeniorManagers, EBITDA_COMBINED_TAB, EBITDA_SHEET_ID, breakEvenNeed, VAS_BREAK_EVEN_MANAGERS, COMBINED_LABEL } from '../lib/ebitdaManagerReport.mjs'
 import crypto from 'node:crypto'
@@ -164,6 +165,9 @@ const PREF_KEYS = Array.from(new Set([
   // the approval destination when every check in lib/b2cDailyChecks.mjs passes;
   // any failure falls back to 'review').
   'b2c_daily_mode',
+  // 30 Dec 2026: [{ id, name }] of Slack users who get the Daily Report (old format) by DM from
+  // the bot instead of the approval channel. Empty / unset = the channel, as before.
+  'b2c_daily_dm_users',
 ]
   .concat(SLACK_CHANNELS.map(function (c) { return c.pref }))
   .concat(SLACK_CHANNELS.map(function (c) { return c.altPref }))
@@ -2245,10 +2249,79 @@ async function b2cDailySentTodayIST() {
   return Array.isArray(rows) && rows.length > 0
 }
 
+async function slackOpenDm(token, userId) {
+  const d = await (await fetch('https://slack.com/api/conversations.open', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ users: userId }),
+  })).json().catch(() => ({}))
+  if (!d.ok || !d.channel || !d.channel.id) throw new Error('could not open a DM (' + (d.error || 'unknown') + ')')
+  return d.channel.id
+}
+
+// Posts each B2C job (its table message, picture in that message's thread) to each person's DM
+// from the bot. One person failing never stops the others; returns who got it.
+async function postB2CJobsToDms(token, users, jobs) {
+  const results = []
+  for (const u of users) {
+    try {
+      const channel = await slackOpenDm(token, u.id)
+      for (const job of jobs) {
+        let parentTs = null
+        for (const m of job.messages) { const t = await slackPostReportMessage(token, channel, m); if (!parentTs) parentTs = t }
+        if (job.image && job.image.pngBase64) {
+          try {
+            const files = [await slackUploadFile(token, {
+              filename: job.image.filename + '.png', buffer: Buffer.from(job.image.pngBase64, 'base64'), title: job.image.title || b2cImageTitle(job.statement),
+            })]
+            await slackCompleteUpload(token, { files, channel, threadTs: parentTs || undefined })
+          } catch (e) { console.error('[b2c dm] picture upload failed for', u.id, e.message) }
+        }
+      }
+      results.push({ id: u.id, name: u.name, ok: true })
+    } catch (e) {
+      results.push({ id: u.id, name: u.name, ok: false, error: e.message })
+    }
+  }
+  return results
+}
+
+function dmFailureText(results) {
+  return results.filter(r => !r.ok).map(r => (r.name || r.id) + ': ' + r.error).join('; ')
+}
+
+// The Approve button's label for the Daily Report's review copy: the DMs when they are set,
+// otherwise the approval channel.
+function b2cDailyApprovalLabel(cfg) {
+  const dmUsers = parseDmUsers(cfg.b2c_daily_dm_users)
+  if (dmUsers.length) return dmLabel(dmUsers)
+  const approvalHook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), {})
+  return approvalHook.mode === 'bot' && (approvalHook.channel || approvalHook.guarded) ? approvalDestinationLabel(approvalHook) : '(destination not configured)'
+}
+
 async function tryB2CDirectPost({ data, cfg, built, throughDate, dailyVersionId, sandboxHook, triggeredBy, auditThreadTs }) {
   if (await b2cDailySentTodayIST()) return { alreadySent: true }
   const checks = await runB2CDailyChecks(data, throughDate, dailyVersionId)
     .catch(e => ({ ok: false, problems: ['Checks could not run: ' + e.message] }))
+  // 30 Dec 2026: with DM users set, the Daily Report goes to their DMs instead of the channel.
+  const dmUsers = parseDmUsers(cfg.b2c_daily_dm_users)
+  if (dmUsers.length) {
+    if (!checks.ok) return { checks, problems: checks.problems }
+    const token = process.env.SLACK_BOT_TOKEN
+    if (!token) return { checks, problems: ['SLACK_BOT_TOKEN is not set.'] }
+    const results = await postB2CJobsToDms(token, dmUsers, built)
+    const failedAll = results.every(r => !r.ok)
+    const failures = dmFailureText(results)
+    await logReport({ report_type: failedAll ? 'b2c daily report (direct dm failed)' : 'b2c daily report (direct)', recipients: dmUsers.map(u => 'slack-dm:' + u.id), status: failedAll ? 'failed' : 'sent', error: failures ? failures.slice(0, 500) : undefined, triggered_by: triggeredBy })
+    if (failedAll) return { checks, problems: ['Could not DM anyone: ' + failures] }
+    const destination = dmLabel(dmUsers.filter(u => results.find(r => r.id === u.id && r.ok)))
+    if (sandboxHook && sandboxHook.channel) {
+      await slackPostBlocks(sandboxHook.token, sandboxHook.channel, 'B2C Daily Report sent by DM', [
+        { type: 'section', text: { type: 'mrkdwn', text: ':white_check_mark: *B2C Daily Report sent by ' + destination + '* (through ' + checks.cutoff + '). All ' + checks.daysChecked + ' days of the month passed the checks.' + (failures ? '\n:warning: Not delivered: ' + failures : '') } },
+      ], auditThreadTs).catch(() => {})
+    }
+    return { posted: true, destination: destination + (failures ? ' (not delivered: ' + failures + ')' : ''), checks }
+  }
   const realHook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), { allowGuarded: true })
   if (!checks.ok || realHook.mode !== 'bot' || !realHook.channel) {
     return { checks, problems: checks.ok ? ['The destination channel is not available.'] : checks.problems }
@@ -2423,8 +2496,7 @@ async function handleB2CSlackTrigger(event) {
     const r = await tryB2CDirectPost({ data, cfg, built, throughDate: null, dailyVersionId: null, sandboxHook: hook, triggeredBy })
     if (r.posted) { await reply(':white_check_mark: *Posted* the B2C Daily P&L and Cash Flow to ' + r.destination + ' (through ' + r.checks.cutoff + '). All ' + r.checks.daysChecked + ' days passed the checks.'); return true }
     if (r.alreadySent) { await reply(':information_source: The B2C Daily Report has already gone out today, so nothing was posted.'); return true }
-    const approvalHook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), {})
-    const approvalLabel = approvalHook.mode === 'bot' && (approvalHook.channel || approvalHook.guarded) ? approvalDestinationLabel(approvalHook) : '(destination not configured)'
+    const approvalLabel = b2cDailyApprovalLabel(cfg)
     await postB2CReviewCopies(built, hook, approvalLabel)
     const problems = r.problems || []
     await reply(':warning: *Not posted to ' + approvalLabel + '.* The sheet failed these checks:\n' + problems.slice(0, 12).map(x => '• ' + x).join('\n') + (problems.length > 12 ? '\n• ...and ' + (problems.length - 12) + ' more' : '') + '\nThe review copy is in #dashboard-testing: fix the sheet and send the message again, or Approve the copy there if it is right.')
@@ -2607,7 +2679,8 @@ async function buildB2CNewPnlJobs(data, cfg) {
   const { revenueTo, job } = buildNewPnlJob(src, { onImageError: e => console.error('[b2c new pnl] image render failed', e.message) })
   const daily = await buildB2CDailyMessages(data, cfg, null, null)
   const cashflow = daily.find(j => j.statement === 'cashflow')
-  return { revenueTo, jobs: cashflow ? [job, cashflow] : [job] }
+  // statement 'cashflow_new' so its Approve goes to the channel, never to the Daily Report DMs.
+  return { revenueTo, jobs: cashflow ? [job, { ...cashflow, statement: 'cashflow_new' }] : [job] }
 }
 
 // Posts the new-format P&L + Cash Flow as review copies in #dashboard-testing, each with
@@ -2764,10 +2837,8 @@ async function handleB2CDailyReport(req, res) {
     // credential to display -- only .guarded||.channel should gate whether a
     // name is shown at all, not .channel alone, or a guarded pick always read
     // as "not configured" even once correctly resolved.
-    const approvalHook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), {})
-    const approvalLabel = approvalHook.mode === 'bot' && (approvalHook.channel || approvalHook.guarded)
-      ? approvalDestinationLabel(approvalHook)
-      : '(destination not configured)'
+    // 30 Dec 2026: the DMs when b2c_daily_dm_users is set (see b2cDailyApprovalLabel).
+    const approvalLabel = b2cDailyApprovalLabel(cfg)
 
     // Cash Flow (2026-09) no longer builds its ctx from day-level rows at
     // all -- Finance's own 'CF' tab already hands over a finished MTD/YTD
@@ -2827,7 +2898,7 @@ async function fetchPendingRow(pendingId) {
 // shows real numbers instead of a bare "approve this?".
 function buildReportSummary(row) {
   const isNew = row.statement === 'pnl_new'
-  const label = row.statement === 'cashflow' ? 'Cash Flow' : (isNew ? 'P&L (new format)' : 'P&L')
+  const label = String(row.statement).startsWith('cashflow') ? 'Cash Flow' : (isNew ? 'P&L (new format)' : 'P&L')
   const msg = (row.messages || [])[0] || {}
   const throughMatch = /Through (\d{4}-\d{2}-\d{2})/.exec(msg.text || '')
   const through = throughMatch ? throughMatch[1] : null
@@ -3041,8 +3112,27 @@ async function handleSlackViewSubmission(payload) {
     // Slack wants the answer to Confirm within 3 seconds, but posting the table and uploading the picture
     // takes longer. So the PIN check and the claim above stay before the answer, and the posting runs
     // afterwards (kept alive by waitUntil in the dispatcher). The claim already blocks double posting.
+    const dmUsers = parseDmUsers(cfg.b2c_daily_dm_users)
     const after = async () => {
       try {
+        // 30 Dec 2026: the Daily Report's own statements go to the DMs when they are set.
+        if (approvalRoute(row.statement, dmUsers) === 'dm') {
+          const results = await postB2CJobsToDms(token, dmUsers, [{
+            statement: row.statement, messages: row.messages || [],
+            image: row.image_png_base64 ? { pngBase64: row.image_png_base64, filename: row.image_filename || 'ceo-b2c-cashflow' } : null,
+          }])
+          const failures = dmFailureText(results)
+          const okAny = results.some(r => r.ok)
+          await logReport({ report_type: logType + ' dm', recipients: dmUsers.map(u => 'slack-dm:' + u.id), status: okAny ? 'sent' : 'failed', error: failures ? failures.slice(0, 500) : undefined, triggered_by: actor })
+          if (okAny) await logReport({ report_type: logType, recipients: dmUsers.map(u => 'slack-dm:' + u.id), status: 'sent', triggered_by: actor })
+          if (meta.channel && meta.ts) {
+            const noteLine = note ? '\n>' + note : ''
+            await slackUpdateBlocks(token, meta.channel, meta.ts, 'Approved', [
+              { type: 'section', text: { type: 'mrkdwn', text: `✅ *Approved by @${actor}* - sent by ${dmLabel(dmUsers)}.` + (failures ? ' Not delivered: ' + failures : '') + noteLine } },
+            ]).catch(() => {})
+          }
+          return
+        }
         if (hook.mode === 'bot' && hook.channel) {
           let parentTs = null
           for (const m of (row.messages || [])) { const t = await slackPostReportMessage(token, hook.channel, m); if (!parentTs) parentTs = t }
@@ -3054,7 +3144,7 @@ async function handleSlackViewSubmission(payload) {
             try {
               const files = [await slackUploadFile(token, {
                 filename: (row.image_filename || 'ceo-b2c-cashflow') + '.png',
-                buffer: Buffer.from(row.image_png_base64, 'base64'), title: row.statement === 'pnl_new' ? 'B2C P&L (new format)' : 'Cash Flow statement',
+                buffer: Buffer.from(row.image_png_base64, 'base64'), title: b2cImageTitle(row.statement),
               })]
               if (row.image_csv) files.push(await slackUploadFile(token, {
                 filename: (row.image_filename || 'ceo-b2c-cashflow') + '.csv',
@@ -3095,7 +3185,7 @@ async function handleSlackViewSubmission(payload) {
       ]).catch(() => {})
     }
 
-    const label = row.statement === 'cashflow' ? 'Cash Flow' : (row.statement === 'pnl_new' ? 'P&L (new format)' : 'P&L')
+    const label = String(row.statement).startsWith('cashflow') ? 'Cash Flow' : (row.statement === 'pnl_new' ? 'P&L (new format)' : 'P&L')
     const notifyId = process.env.SLACK_DISAPPROVE_NOTIFY_USER_ID
     // Real bug fixed here: this used to log 'sent' just because notifyId was
     // SET, never checking whether slackSendDM actually succeeded -- a failed
