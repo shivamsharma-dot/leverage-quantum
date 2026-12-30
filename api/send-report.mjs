@@ -2413,7 +2413,8 @@ async function handleB2CCashflowResend(req, res) {
 // Admin-only (30 Dec 2026): sends the old Daily Report (Daily P&L + Cash Flow) through a given day
 // to the people in b2c_daily_dm_users by DM, for a catch-up send. Same sheet checks for that day;
 // posts nothing if any fail. Logged as 'b2c daily report (dm resend)', which the once-a-day guard
-// ignores, so the day's own automatic send still goes. { dryRun: true } builds only.
+// ignores, so the day's own automatic send still goes. { dryRun: true } builds only; { only: [userId] }
+// sends to just those recipients.
 async function handleB2CDailyDmResend(req, res) {
   const { getSessionUser } = await import('../lib/auth.mjs')
   const me = getSessionUser(req)
@@ -2425,8 +2426,9 @@ async function handleB2CDailyDmResend(req, res) {
     const data = await fetchB2CDataSafe()
     if (!data || data.configured === false) return res.status(500).json({ error: 'B2C sheet is not configured.' })
     const cfg = await getReportConfig()
-    const users = parseDmUsers(cfg.b2c_daily_dm_users)
-    if (!users.length) return res.status(400).json({ error: 'No DM recipients set (b2c_daily_dm_users).' })
+    const only = Array.isArray(req.body && req.body.only) ? req.body.only.map(String) : null
+    const users = parseDmUsers(cfg.b2c_daily_dm_users).filter(u => !only || only.includes(u.id))
+    if (!users.length) return res.status(400).json({ error: only ? 'None of those people are DM recipients (b2c_daily_dm_users).' : 'No DM recipients set (b2c_daily_dm_users).' })
     const dvId = (B2C_DAILY_REPORT_VERSIONS.find(v => v.scheduled) || B2C_DAILY_REPORT_VERSIONS[0]).id
     const built = await buildB2CDailyMessages(data, cfg, throughDate, dvId)
     const checks = await runB2CDailyChecks(data, throughDate, dvId).catch(e => ({ ok: false, problems: ['Checks could not run: ' + e.message] }))
