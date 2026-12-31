@@ -54,3 +54,9 @@ describe('b2cImageTitle', () => {
     expect(b2cImageTitle('cashflow_new')).toBe('Cash Flow statement')
   })
 })
+
+describe('approvalRoute for the MTD statement', () => {
+  it('pnl_new_mtd never goes to the old Daily Report DMs', () => {
+    expect(approvalRoute('pnl_new_mtd', [{ id: 'U1', name: 'A' }])).toBe('channel')
+  })
+})

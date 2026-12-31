@@ -169,6 +169,7 @@ const PREF_KEYS = Array.from(new Set([
   // 30 Dec 2026: [{ id, name }] of Slack users who get the Daily Report (old format) by DM from
   // the bot instead of the approval channel. Empty / unset = the channel, as before.
   'b2c_daily_dm_users',
+  'b2c_mtd_dm_users',
 ]
   .concat(SLACK_CHANNELS.map(function (c) { return c.pref }))
   .concat(SLACK_CHANNELS.map(function (c) { return c.altPref }))
@@ -2446,6 +2447,46 @@ async function handleB2CDailyDmResend(req, res) {
   }
 }
 
+// Admin-only (31 Dec 2026): sends the MTD version (MTD | FYTD | JFM | FY) by DM to the people in
+// b2c_mtd_dm_users, outside the daily send: a test to one person, or a catch-up. Needs the Daily
+// Report's sheet checks to pass and the New P&L tab to run to the same day. { dryRun: true } builds
+// only ({ includeImage: true } also returns the picture); { only: [userId] } sends to just those.
+// Logged as 'b2c new pnl mtd (dm manual)'.
+async function handleB2CMtdDmSend(req, res) {
+  const { getSessionUser } = await import('../lib/auth.mjs')
+  const me = getSessionUser(req)
+  if (!me) return res.status(401).json({ error: 'Not signed in' })
+  if (me.role !== 'admin') return res.status(403).json({ error: 'Admin only' })
+  try {
+    const data = await fetchB2CDataSafe()
+    if (!data || data.configured === false) return res.status(500).json({ error: 'B2C sheet is not configured.' })
+    const cfg = await getReportConfig()
+    const only = Array.isArray(req.body && req.body.only) ? req.body.only.map(String) : null
+    const users = parseDmUsers(cfg.b2c_mtd_dm_users).filter(u => !only || only.includes(u.id))
+    if (!users.length) return res.status(400).json({ error: only ? 'None of those people are MTD recipients (b2c_mtd_dm_users).' : 'No MTD recipients set (b2c_mtd_dm_users).' })
+    const built = await buildB2CNewPnlJobs(data, cfg)
+    const dvId = (B2C_DAILY_REPORT_VERSIONS.find(v => v.scheduled) || B2C_DAILY_REPORT_VERSIONS[0]).id
+    const checks = await runB2CDailyChecks(data, null, dvId).catch(e => ({ ok: false, problems: ['Checks could not run: ' + e.message] }))
+    const problems = newPnlDirectProblems(checks, built.revenueTo)
+    if (!built.mtdJob) problems.push('The New P&L tab has no MTD columns.')
+    const m = built.mtdJob && built.mtdJob.messages[0]
+    if (req.body && req.body.dryRun) {
+      return res.status(200).json({ ok: !problems.length, dryRun: true, recipients: dmLabel(users), revenueTo: built.revenueTo, cutoff: checks.cutoff, problems,
+        message: m ? { text: m.text, columns: m.table && m.table.columns, rows: m.table && m.table.rows } : null,
+        imagePng: req.body.includeImage && built.mtdJob && built.mtdJob.image ? built.mtdJob.image.pngBase64 : undefined })
+    }
+    if (problems.length) return res.status(409).json({ error: 'Not sent.', problems })
+    const token = process.env.SLACK_BOT_TOKEN
+    if (!token) return res.status(500).json({ error: 'SLACK_BOT_TOKEN is not set.' })
+    const results = await postB2CJobsToDms(token, users, [built.mtdJob])
+    const okAny = results.some(r => r.ok)
+    await logReport({ report_type: 'b2c new pnl mtd (dm manual)', recipients: users.map(u => 'slack-dm:' + u.id), status: okAny ? 'sent' : 'failed', error: dmFailureText(results).slice(0, 500) || undefined, triggered_by: me.email })
+    return res.status(okAny ? 200 : 502).json({ ok: okAny, results, revenueTo: built.revenueTo })
+  } catch (e) {
+    return res.status(500).json({ error: e.message })
+  }
+}
+
 async function postB2CReviewCopies(built, hook, approvalLabel) {
   const posted = []
   for (const job of built) {
@@ -2731,11 +2772,28 @@ async function buildB2CNewPnlJobs(data, cfg) {
   const { buildNewPnlJob } = await import('../lib/b2cNewPnlReport.mjs')
   const src = await fetchB2CNewPnlCsv()
   if (!src.configured) throw new Error('B2C sheet is not configured -- set it in Settings > Data.')
-  const { revenueTo, job } = buildNewPnlJob(src, { onImageError: e => console.error('[b2c new pnl] image render failed', e.message) })
+  const onImageError = e => console.error('[b2c new pnl] image render failed', e.message)
+  const { revenueTo, hasMtd, job } = buildNewPnlJob(src, { onImageError })
+  // 31 Dec 2026: the MTD version, only by DM (b2c_mtd_dm_users); null until the tab has MTD columns.
+  const mtdJob = hasMtd ? buildNewPnlJob(src, { withMtd: true, onImageError }).job : null
   const daily = await buildB2CDailyMessages(data, cfg, null, null)
   const cashflow = daily.find(j => j.statement === 'cashflow')
   // statement 'cashflow_new' so its Approve goes to the channel, never to the Daily Report DMs.
-  return { revenueTo, jobs: cashflow ? [job, { ...cashflow, statement: 'cashflow_new' }] : [job] }
+  return { revenueTo, mtdJob, jobs: cashflow ? [job, { ...cashflow, statement: 'cashflow_new' }] : [job] }
+}
+
+// 31 Dec 2026: DMs the MTD version (MTD | FYTD | JFM | FY, table + picture in its thread) to the
+// people in b2c_mtd_dm_users. Called right after the new-format report reaches #b2c-leverage-core
+// (direct send or Approve + PIN). Returns a short line for the audit message, or '' when not set up.
+async function sendB2CMtdDms(token, cfg, mtdJob, triggeredBy, logSuffix) {
+  const users = parseDmUsers(cfg.b2c_mtd_dm_users)
+  if (!users.length) return ''
+  if (!mtdJob) return ' MTD version not sent: the New P&L tab has no MTD columns.'
+  const results = await postB2CJobsToDms(token, users, [mtdJob])
+  const failures = dmFailureText(results)
+  const okAny = results.some(r => r.ok)
+  await logReport({ report_type: 'b2c new pnl mtd (dm' + (logSuffix || '') + ')', recipients: users.map(u => 'slack-dm:' + u.id), status: okAny ? 'sent' : 'failed', error: failures ? failures.slice(0, 500) : undefined, triggered_by: triggeredBy })
+  return ' MTD version sent by ' + dmLabel(users) + '.' + (failures ? ' Not delivered: ' + failures : '')
 }
 
 // Posts the new-format P&L + Cash Flow as review copies in #dashboard-testing, each with
@@ -2796,10 +2854,11 @@ async function sendB2CNewPnlDaily(triggeredBy) {
   }
   const destination = approvalDestinationLabel(realHook)
   await logReport({ report_type: 'b2c new pnl report (direct)', recipients: ['slack:' + (realHook.label || '?')], status: 'sent', triggered_by: triggeredBy })
+  const mtdLine = await sendB2CMtdDms(realHook.token, cfg, built.mtdJob, triggeredBy).catch(e => ' MTD version failed: ' + e.message)
   await slackPostBlocks(hook.token, hook.channel, 'B2C P&L (new format) posted directly', [
-    { type: 'section', text: { type: 'mrkdwn', text: ':white_check_mark: *B2C P&L (new format) and Cash Flow posted directly to ' + destination + '* (through ' + checks.cutoff + '). Sheet checks passed.' } },
+    { type: 'section', text: { type: 'mrkdwn', text: ':white_check_mark: *B2C P&L (new format) and Cash Flow posted directly to ' + destination + '* (through ' + checks.cutoff + '). Sheet checks passed.' + mtdLine } },
   ]).catch(() => {})
-  return { posted: true, destination, revenueTo: built.revenueTo, cutoff: checks.cutoff }
+  return { posted: true, destination, revenueTo: built.revenueTo, cutoff: checks.cutoff, mtd: mtdLine.trim() }
 }
 
 // POST { type: 'b2c_new_pnl_report' } posts the review copies; { dryRun: true } only builds them
@@ -3257,11 +3316,24 @@ async function handleSlackViewSubmission(payload) {
           }
         }
         await logReport({ report_type: logType, recipients: ['slack:' + (hook.label || '?')], status: 'sent', triggered_by: actor })
+        // 31 Dec 2026: an approved new-format P&L also sends the MTD version by DM, rebuilt from the
+        // sheet, but only when the sheet still runs to the same day as the approved copy.
+        let mtdLine = ''
+        if (row.statement === 'pnl_new' && parseDmUsers(cfg.b2c_mtd_dm_users).length) {
+          try {
+            const approvedDay = (/(\d{4}-\d{2}-\d{2})$/.exec(row.image_filename || '') || [])[1] || null
+            const data = await fetchB2CDataSafe()
+            const rebuilt = await buildB2CNewPnlJobs(data, cfg)
+            mtdLine = approvedDay && rebuilt.revenueTo !== approvedDay
+              ? ' MTD version not sent: the sheet now runs to ' + rebuilt.revenueTo + ', the approved copy to ' + approvedDay + '.'
+              : await sendB2CMtdDms(token, cfg, rebuilt.mtdJob, actor, ' approved')
+          } catch (e) { mtdLine = ' MTD version failed: ' + e.message }
+        }
         if (meta.channel && meta.ts) {
           const destLabel = hook.mode === 'bot' && hook.channel ? approvalDestinationLabel(hook) : '(destination not configured)'
           const noteLine = note ? '\n>' + note : ''
           await slackUpdateBlocks(token, meta.channel, meta.ts, 'Approved', [
-            { type: 'section', text: { type: 'mrkdwn', text: `✅ *Approved by @${actor}* - sent to ${destLabel}.${noteLine}` } },
+            { type: 'section', text: { type: 'mrkdwn', text: `✅ *Approved by @${actor}* - sent to ${destLabel}.${mtdLine}${noteLine}` } },
           ]).catch(() => {})
         }
       } catch (e) {
@@ -4060,6 +4132,9 @@ export default async function handler(req, res) {
   }
   if ((req.body?.type || req.query?.type) === 'slack_edit_bot_message') {
     return handleSlackEditBotMessage(req, res)
+  }
+  if ((req.body?.type || req.query?.type) === 'b2c_mtd_dm_send') {
+    return handleB2CMtdDmSend(req, res)
   }
   if ((req.body?.type || req.query?.type) === 'b2c_daily_dm_resend') {
     return handleB2CDailyDmResend(req, res)

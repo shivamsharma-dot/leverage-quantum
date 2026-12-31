@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest'
-import { buildNewPnlJob, revenueToFromDatesCsv, newPnlDirectProblems, NEW_PNL_STATEMENT, NEW_PNL_IMAGE_TITLE } from '../../lib/b2cNewPnlReport.mjs'
+import { buildNewPnlJob, revenueToFromDatesCsv, newPnlDirectProblems, NEW_PNL_STATEMENT, NEW_PNL_MTD_STATEMENT, NEW_PNL_IMAGE_TITLE } from '../../lib/b2cNewPnlReport.mjs'
 
 // Made-up numbers (this repo is public), in the shape gviz returns for the tab (headers=0):
 // numeric columns' header text comes back blank.
@@ -74,5 +74,48 @@ describe('revenueToFromDatesCsv after the MTD column moved the helper dates', ()
   it('finds "Revenue to" wherever it sits in the first row', () => {
     expect(revenueToFromDatesCsv('"% of rev","","Revenue to","12/28/2026"\n"","","Fixed cost to","12/31/2026"')).toBe('2026-12-28')
     expect(revenueToFromDatesCsv('"Revenue to","12/28/2026","",""')).toBe('2026-12-28')
+  })
+})
+
+// 31 Dec 2026: the MTD version goes only by DM (Manish Singh and others); #b2c-leverage-core keeps
+// the FYTD | JFM | FY layout even after the tab gets MTD columns.
+const TABLE_MTD = [
+  '"Line item","","","","","","","",""',
+  '"Revenue","","","","","","","",""',
+  '"SR","20,00,000","20.00%","2,00,00,000","20.00%","80,00,000","20.00%","2,80,00,000","20.00%"',
+  '"Total revenue","1,00,00,000","100.00%","10,00,00,000","100.00%","4,00,00,000","100.00%","14,00,00,000","100.00%"',
+  '"Total cost","1,30,00,000","130.00%","9,00,00,000","90.00%","3,00,00,000","75.00%","12,00,00,000","85.71%"',
+  '"EBITDA","-3,000,000","-30.00%","-15,000,000","-15.00%","20,00,000","5.00%","-13,000,000","-9.29%"',
+  '',
+].join('\n')
+const DATES_MTD = '"","","Revenue to","12/28/2026"\n"","","Fixed cost to","12/31/2026"\n'
+
+describe('MTD columns in the tab', () => {
+  it('the channel job drops MTD by default', () => {
+    const { job, hasMtd } = buildNewPnlJob({ tableCsv: TABLE_MTD, datesCsv: DATES_MTD })
+    expect(hasMtd).toBe(true)
+    expect(job.messages[0].table.columns).not.toContain('MTD')
+    expect(job.messages[0].table.rows.find(r => r[0] === 'EBITDA')).toEqual(['EBITDA', '-₹1.50 Cr', '-15.0%', '₹20.00 L', '5.0%', '-₹1.30 Cr', '-9.3%'])
+    expect(job.messages[0].text).not.toMatch(/MTD/)
+  })
+
+  it('withMtd keeps MTD first, as its own statement and picture name', () => {
+    const { job, revenueTo } = buildNewPnlJob({ tableCsv: TABLE_MTD, datesCsv: DATES_MTD }, { withMtd: true })
+    expect(revenueTo).toBe('2026-12-28')
+    expect(job.statement).toBe(NEW_PNL_MTD_STATEMENT)
+    expect(job.messages[0].table.columns[1]).toBe('MTD')
+    expect(job.messages[0].table.rows.find(r => r[0] === 'EBITDA').slice(0, 3)).toEqual(['EBITDA', '-₹30.00 L', '-30.0%'])
+    expect(job.image.filename).toBe('b2c-pnl-mtd-2026-12-28')
+  })
+
+  it('the MTD picture is wider than the channel picture', () => {
+    const plain = buildNewPnlJob({ tableCsv: TABLE_MTD, datesCsv: DATES_MTD }).job.image.pngBase64
+    const mtd = buildNewPnlJob({ tableCsv: TABLE_MTD, datesCsv: DATES_MTD }, { withMtd: true }).job.image.pngBase64
+    const width = b64 => Buffer.from(b64, 'base64').readUInt32BE(16)
+    expect(width(mtd)).toBeGreaterThan(width(plain))
+  })
+
+  it('withMtd on a tab without MTD columns throws, so no half report goes out', () => {
+    expect(() => buildNewPnlJob({ tableCsv: TABLE, datesCsv: DATES }, { withMtd: true })).toThrow(/MTD/)
   })
 })
