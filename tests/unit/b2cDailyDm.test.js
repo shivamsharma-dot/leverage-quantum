@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseDmUsers, dmLabel, approvalRoute, b2cImageTitle } from '../../lib/b2cDailyDm.mjs'
+import { parseDmUsers, dmLabel, approvalRoute, b2cImageTitle, sentDmIdsFromLogs, remainingDmUsers } from '../../lib/b2cDailyDm.mjs'
 
 describe('parseDmUsers', () => {
   it('takes {id, name} objects and bare ids, drops junk and duplicates', () => {
@@ -58,5 +58,23 @@ describe('b2cImageTitle', () => {
 describe('approvalRoute for the MTD statement', () => {
   it('pnl_new_mtd never goes to the old Daily Report DMs', () => {
     expect(approvalRoute('pnl_new_mtd', [{ id: 'U1', name: 'A' }])).toBe('channel')
+  })
+})
+
+describe('MTD DMs: once a day per person', () => {
+  const users = [{ id: 'U1', name: 'A' }, { id: 'U2', name: 'B' }, { id: 'U3', name: 'C' }]
+  it('reads who already got it from the day\'s log rows', () => {
+    const rows = [{ recipients: ['slack-dm:U1'] }, { recipients: ['slack-dm:U2', 'slack:#x'] }, { recipients: null }]
+    expect([...sentDmIdsFromLogs(rows)].sort()).toEqual(['U1', 'U2'])
+  })
+  it('keeps only the people not sent yet', () => {
+    expect(remainingDmUsers(users, new Set(['U1', 'U3']))).toEqual([{ id: 'U2', name: 'B' }])
+  })
+  it('nobody sent yet: everyone; everybody sent: nobody', () => {
+    expect(remainingDmUsers(users, new Set())).toEqual(users)
+    expect(remainingDmUsers(users, new Set(['U1', 'U2', 'U3']))).toEqual([])
+  })
+  it('no log rows at all is safe', () => {
+    expect(sentDmIdsFromLogs(undefined).size).toBe(0)
   })
 })

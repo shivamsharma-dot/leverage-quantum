@@ -7,7 +7,7 @@ import { HOME_REPORTS, menuBlocks, homeReportBlocks, publishHome, resolveQuantum
 // (unlike api/crm-leads.js below, which is bundled CommonJS and must only
 // ever be reached via a dynamic import()).
 import { B2C_FULL_TABLE_VERSIONS, B2C_CASHFLOW_TABLE_VERSIONS, B2C_DAILY_REPORT_VERSIONS } from '../src/lib/b2cReport.js'
-import { parseDmUsers, dmLabel, approvalRoute, b2cImageTitle } from '../lib/b2cDailyDm.mjs'
+import { parseDmUsers, dmLabel, approvalRoute, b2cImageTitle, sentDmIdsFromLogs, remainingDmUsers } from '../lib/b2cDailyDm.mjs'
 import { newPnlDirectProblems } from '../lib/b2cNewPnlReport.mjs'
 import { buildB2CServerContext } from '../lib/b2cServerContext.mjs'
 import { readEbitdaView, ebitdaYesterday, parseEbitdaView, buildEbitdaReport, extractEbitdaViewSections, onlineOfflineParsed, onlineOfflineSections, materialiseMessages, EBITDA_MONTHS, combineParsed, combineSections, ebitdaMonthStart, readEbitdaTab, extractSeniorManagers, EBITDA_COMBINED_TAB, EBITDA_SHEET_ID, breakEvenNeed, VAS_BREAK_EVEN_MANAGERS, COMBINED_LABEL } from '../lib/ebitdaManagerReport.mjs'
@@ -2471,7 +2471,10 @@ async function handleB2CMtdDmSend(req, res) {
     if (!built.mtdJob) problems.push('The New P&L tab has no MTD columns.')
     const m = built.mtdJob && built.mtdJob.messages[0]
     if (req.body && req.body.dryRun) {
+      const sentToday = await b2cMtdSentTodayIds().catch(() => null)
       return res.status(200).json({ ok: !problems.length, dryRun: true, recipients: dmLabel(users), revenueTo: built.revenueTo, cutoff: checks.cutoff, problems,
+        alreadySentToday: sentToday ? users.filter(u => sentToday.has(u.id)).map(u => u.name || u.id) : 'could not read report_logs',
+        dailySendWouldGoTo: sentToday ? remainingDmUsers(parseDmUsers(cfg.b2c_mtd_dm_users), sentToday).map(u => u.name || u.id) : null,
         message: m ? { text: m.text, columns: m.table && m.table.columns, rows: m.table && m.table.rows } : null,
         imagePng: req.body.includeImage && built.mtdJob && built.mtdJob.image ? built.mtdJob.image.pngBase64 : undefined })
     }
@@ -2480,7 +2483,7 @@ async function handleB2CMtdDmSend(req, res) {
     if (!token) return res.status(500).json({ error: 'SLACK_BOT_TOKEN is not set.' })
     const results = await postB2CJobsToDms(token, users, [built.mtdJob])
     const okAny = results.some(r => r.ok)
-    await logReport({ report_type: 'b2c new pnl mtd (dm manual)', recipients: users.map(u => 'slack-dm:' + u.id), status: okAny ? 'sent' : 'failed', error: dmFailureText(results).slice(0, 500) || undefined, triggered_by: me.email })
+    await logReport({ report_type: 'b2c new pnl mtd (dm manual)', recipients: results.filter(r => r.ok).map(r => 'slack-dm:' + r.id), status: okAny ? 'sent' : 'failed', error: dmFailureText(results).slice(0, 500) || undefined, triggered_by: me.email })
     return res.status(okAny ? 200 : 502).json({ ok: okAny, results, revenueTo: built.revenueTo })
   } catch (e) {
     return res.status(500).json({ error: e.message })
@@ -2785,15 +2788,31 @@ async function buildB2CNewPnlJobs(data, cfg) {
 // 31 Dec 2026: DMs the MTD version (MTD | FYTD | JFM | FY, table + picture in its thread) to the
 // people in b2c_mtd_dm_users. Called right after the new-format report reaches #b2c-leverage-core
 // (direct send or Approve + PIN). Returns a short line for the audit message, or '' when not set up.
+const MTD_DM_LOG_TYPES = ['b2c new pnl mtd (dm)', 'b2c new pnl mtd (dm approved)', 'b2c new pnl mtd (dm manual)']
+// Who already got the MTD version today (IST), from report_logs.
+async function b2cMtdSentTodayIds() {
+  const istMidnight = new Date(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) + 'T00:00:00+05:30').toISOString()
+  const list = MTD_DM_LOG_TYPES.map(t => '"' + t + '"').join(',')
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/report_logs?select=recipients&status=eq.sent&sent_at=gte.${encodeURIComponent(istMidnight)}&report_type=in.(${encodeURIComponent(list)})`, {
+    headers: { apikey: SUPABASE_SERVICE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_KEY}` },
+  })
+  if (!r.ok) throw new Error('could not read report_logs (' + r.status + ')')
+  return sentDmIdsFromLogs(await r.json().catch(() => []))
+}
+
 async function sendB2CMtdDms(token, cfg, mtdJob, triggeredBy, logSuffix) {
-  const users = parseDmUsers(cfg.b2c_mtd_dm_users)
-  if (!users.length) return ''
+  const all = parseDmUsers(cfg.b2c_mtd_dm_users)
+  if (!all.length) return ''
   if (!mtdJob) return ' MTD version not sent: the New P&L tab has no MTD columns.'
+  // Once a day per person: skip anyone who already got it today (a manual or earlier send).
+  const users = remainingDmUsers(all, await b2cMtdSentTodayIds())
+  if (!users.length) return ' MTD version already sent today to ' + dmLabel(all) + ', not sent again.'
   const results = await postB2CJobsToDms(token, users, [mtdJob])
   const failures = dmFailureText(results)
-  const okAny = results.some(r => r.ok)
-  await logReport({ report_type: 'b2c new pnl mtd (dm' + (logSuffix || '') + ')', recipients: users.map(u => 'slack-dm:' + u.id), status: okAny ? 'sent' : 'failed', error: failures ? failures.slice(0, 500) : undefined, triggered_by: triggeredBy })
-  return ' MTD version sent by ' + dmLabel(users) + '.' + (failures ? ' Not delivered: ' + failures : '')
+  const delivered = results.filter(r => r.ok)
+  await logReport({ report_type: 'b2c new pnl mtd (dm' + (logSuffix || '') + ')', recipients: delivered.map(r => 'slack-dm:' + r.id), status: delivered.length ? 'sent' : 'failed', error: failures ? failures.slice(0, 500) : undefined, triggered_by: triggeredBy })
+  const skipped = all.length - users.length
+  return ' MTD version sent by ' + dmLabel(users) + '.' + (skipped ? ' (' + skipped + ' already had it today.)' : '') + (failures ? ' Not delivered: ' + failures : '')
 }
 
 // Posts the new-format P&L + Cash Flow as review copies in #dashboard-testing, each with
