@@ -2568,7 +2568,7 @@ async function handleB2CSlackTrigger(event) {
     try {
       const r = await sendB2CNewPnlDaily(triggeredBy)
       if (r.alreadySent) await reply(':information_source: The B2C P&L (new format) has already gone out today, so nothing was posted.')
-      else if (r.posted) await reply(':white_check_mark: *Posted* the B2C P&L (new format) and Cash Flow to ' + r.destination + ' (through ' + r.cutoff + '). Sheet checks passed.')
+      else if (r.posted) await reply(':white_check_mark: *Posted* the B2C P&L (new format) and Cash Flow to ' + r.destination + ' (through ' + r.cutoff + '). Sheet checks passed.' + (r.mtd ? ' ' + r.mtd : ''))
       else await reply(':warning: *Not posted to ' + r.approvalLabel + '.* ' + r.problems.slice(0, 12).map(x => '\n• ' + x).join('') + '\nThe review copy is in #dashboard-testing: fix the sheet and send the message again, or Approve the copy there if it is right.')
     } catch (e) {
       console.error('[b2c slack trigger] new pnl failed', e)
