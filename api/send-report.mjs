@@ -2880,6 +2880,55 @@ async function sendB2CNewPnlDaily(triggeredBy) {
   return { posted: true, destination, revenueTo: built.revenueTo, cutoff: checks.cutoff, mtd: mtdLine.trim() }
 }
 
+// 2 Jan 2027: one-time month-close post of the new format straight to #b2c-leverage-core, admin only.
+// POST { type: 'b2c_new_pnl_channel_once', part: 'pnl' | 'cashflow', withMtd, throughDate, dryRun, includeImage }.
+// Same sheet checks as the daily send (through throughDate); no MTD DMs, no once-a-day guard.
+async function handleB2CNewPnlChannelOnce(req, res) {
+  const { getSessionUser } = await import('../lib/auth.mjs')
+  const me = getSessionUser(req)
+  if (!me) return res.status(401).json({ error: 'Not signed in' })
+  if (me.role !== 'admin') return res.status(403).json({ error: 'Admin only' })
+  const { pickOnceJob, onceProblems } = await import('../lib/b2cNewPnlReport.mjs')
+  const body = req.body || {}
+  const part = body.part
+  const throughDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.throughDate || '')) ? body.throughDate : null
+  if (part !== 'pnl' && part !== 'cashflow') return res.status(400).json({ error: "part must be 'pnl' or 'cashflow'" })
+  try {
+    const data = await fetchB2CDataSafe()
+    if (!data || data.configured === false) return res.status(500).json({ error: 'B2C sheet is not configured -- set it in Settings > Data.' })
+    const cfg = await getReportConfig()
+    const built = await buildB2CNewPnlJobs(data, cfg)
+    const job = pickOnceJob(built, part, body.withMtd === true)
+    if (!job) return res.status(409).json({ error: part === 'pnl' ? 'The New P&L tab has no MTD columns.' : 'No Cash Flow job was built.' })
+    const dvId = (B2C_DAILY_REPORT_VERSIONS.find(v => v.scheduled) || B2C_DAILY_REPORT_VERSIONS[0]).id
+    const checks = await runB2CDailyChecks(data, throughDate, dvId).catch(e => ({ ok: false, problems: ['Checks could not run: ' + e.message] }))
+    const problems = onceProblems(checks, built.revenueTo, part)
+    const realHook = resolveSlackTarget(cfg, resolveApprovalDestination(cfg), { allowGuarded: true })
+    if (!(realHook.mode === 'bot' && realHook.channel)) problems.push('The approval channel is not configured.')
+    if (body.dryRun === true) {
+      return res.status(200).json({ ok: !problems.length, dryRun: true, part, statement: job.statement, revenueTo: built.revenueTo, cutoff: checks.cutoff, problems,
+        destination: realHook.channel ? approvalDestinationLabel(realHook) : null, messages: job.messages,
+        imagePng: body.includeImage && job.image ? job.image.pngBase64 : undefined })
+    }
+    if (problems.length) return res.status(409).json({ ok: false, problems, revenueTo: built.revenueTo, cutoff: checks.cutoff })
+    let parentTs = null
+    for (const m of job.messages) { const t = await slackPostReportMessage(realHook.token, realHook.channel, m); if (!parentTs) parentTs = t }
+    let imageError = null
+    if (job.image && job.image.pngBase64) {
+      try {
+        const files = [await slackUploadFile(realHook.token, {
+          filename: job.image.filename + '.png', buffer: Buffer.from(job.image.pngBase64, 'base64'), title: job.image.title || b2cImageTitle(job.statement),
+        })]
+        await slackCompleteUpload(realHook.token, { files, channel: realHook.channel, threadTs: parentTs || undefined })
+      } catch (e) { imageError = e.message; console.error('[b2c new pnl once] picture upload failed', e.message) }
+    }
+    await logReport({ report_type: 'b2c new pnl ' + part + ' (manual channel)', recipients: ['slack:' + (realHook.label || '?')], status: 'sent', error: imageError ? ('picture: ' + imageError).slice(0, 500) : undefined, triggered_by: me.email })
+    return res.status(200).json({ ok: true, posted: true, part, statement: job.statement, destination: approvalDestinationLabel(realHook), ts: parentTs, revenueTo: built.revenueTo, cutoff: checks.cutoff, imageError })
+  } catch (e) {
+    return res.status(500).json({ error: e.message })
+  }
+}
+
 // POST { type: 'b2c_new_pnl_report' } posts the review copies; { dryRun: true } only builds them
 // ({ includeImage: true } also returns the picture as base64, to check it before posting).
 async function handleB2CNewPnlReport(req, res) {
@@ -4152,6 +4201,7 @@ export default async function handler(req, res) {
   if ((req.body?.type || req.query?.type) === 'slack_edit_bot_message') {
     return handleSlackEditBotMessage(req, res)
   }
+  if ((req.body?.type || req.query?.type) === 'b2c_new_pnl_channel_once') return handleB2CNewPnlChannelOnce(req, res)
   if ((req.body?.type || req.query?.type) === 'b2c_mtd_dm_send') {
     return handleB2CMtdDmSend(req, res)
   }
