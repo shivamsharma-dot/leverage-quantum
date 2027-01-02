@@ -582,3 +582,12 @@ Shivam's call: the version Manish Singh got on 30 Dec (MTD | FYTD | JFM est. | F
 - Prefs set 31 Dec: `b2c_daily_dm_users` = Shubham Bansal, Shivam; `b2c_mtd_dm_users` = Shivam (test, delivered with picture in thread), to add Manish Singh U0B523VSA9Z, Aayush Juneja U0CN0U278LS, Shubham Bansal U0BKWELHAJH after Shivam's OK.
 - Cloud jobs told via Rough sheet 'P&L reminder log'!P18 (same two triggers; MTD DMs ride on 'send b2c new pnl').
 - 31 Dec (later, commit `88cabd1`): MTD DMs go once a day per person. `sendB2CMtdDms` reads today's (IST) report_logs for the MTD types and skips anyone already listed as 'slack-dm:<id>'; logs now list only delivered people. The admin dry run (`b2c_mtd_dm_send` `dryRun:true`) shows `alreadySentToday` and `dailySendWouldGoTo`. Checked live 31 Dec: all four already had it, so the core-channel send today would DM nobody.
+
+## 2027-01-02 -- B2C: December close posted with MTD to #b2c-leverage-core (commit `716e51e`)
+
+Shivam's call: the report through 31 Dec goes to the core channel with the MTD column (MTD | FYTD | JFM est. | FY 2026-27), this once only; from the next report the channel goes back to FYTD | JFM | FY and the MTD DMs continue.
+- New admin POST `type:'b2c_new_pnl_channel_once'` `{part:'pnl'|'cashflow', withMtd, throughDate, dryRun, includeImage}`: posts one part straight to the approval channel after the usual sheet checks (P&L part also needs 'Revenue to' = the checked day). No MTD DMs, no once-a-day guard; logged 'b2c new pnl <part> (manual channel)'. Helpers `pickOnceJob` / `onceProblems` in lib/b2cNewPnlReport.mjs (tests tests/unit/b2cNewPnlOnce.test.js).
+- 2 Jan 13:05: P&L with MTD (1 to 31 Dec, ts 1798875349.952319) and Cash Flow (MTD 1 Dec to 31 Dec, ts 1798875353.997219) posted to #b2c-leverage-core; old report through 31 Dec DMed to Shubham Bansal and Shivam (`b2c_daily_dm_resend`).
+- Fixed in the B2C workbook: Daily P&L J277 (Upskilling, 31 Dec) was text '11,50,000', so L277 showed #VALUE! and MTD/FYTD left it out; retyped as a number. Change log in Process!A2.
+- Cloud jobs told via Rough sheet 'P&L reminder log'!P19: no report triggers on 2 Jan; normal from 4 Jan.
+- Watch: the 'New P&L' MTD follows 'Revenue to' (last day with AC filled), so once 1 Jan is filled it shows January.
